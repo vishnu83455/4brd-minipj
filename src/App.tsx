@@ -1,0 +1,404 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Archive,
+  Box,
+  Camera,
+  ClipboardCheck,
+  FileText,
+  FlaskConical,
+  LayoutDashboard,
+  Lock,
+  LogOut,
+  Menu,
+  Radar,
+  ScanEye,
+  Settings,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { apiRequest } from './utils/api';
+import { AuthModal } from './components/AuthModal';
+import { OverviewWorkspace } from './workspaces/OverviewWorkspace';
+import { EngineExplorerWorkspace } from './workspaces/EngineExplorerWorkspace';
+import { InspectionStudioWorkspace } from './workspaces/InspectionStudioWorkspace';
+import { TestWorkspace } from './workspaces/TestWorkspace';
+import { DifferenceExplorerWorkspace } from './workspaces/DifferenceExplorerWorkspace';
+import { CoverageMapWorkspace } from './workspaces/CoverageMapWorkspace';
+import { EvidenceExplorerWorkspace } from './workspaces/EvidenceExplorerWorkspace';
+import { InspectorReviewWorkspace } from './workspaces/InspectorReviewWorkspace';
+import { ReportsWorkspace } from './workspaces/ReportsWorkspace';
+import { AdministrationWorkspace } from './workspaces/AdministrationWorkspace';
+import type {
+  AuthUser,
+  ComponentRecord,
+  DashboardPayload,
+  EngineRecord,
+  InspectionRecord,
+  ReportLogRecord,
+  WorkspaceId,
+} from './types';
+
+interface NavItem {
+  id: WorkspaceId;
+  label: string;
+  icon: typeof LayoutDashboard;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'engine-explorer', label: 'Engine Explorer', icon: Box },
+  { id: 'inspection-studio', label: 'Inspection Studio', icon: Camera },
+  { id: 'test-workspace', label: 'Test Workspace', icon: FlaskConical },
+  { id: 'difference-explorer', label: 'Difference Explorer', icon: ScanEye },
+  { id: 'coverage-map', label: 'Coverage Map', icon: Radar },
+  { id: 'evidence-explorer', label: 'Evidence Explorer', icon: Archive },
+  { id: 'inspector-review', label: 'Inspector Review', icon: ClipboardCheck },
+  { id: 'reports', label: 'Reports', icon: FileText },
+  { id: 'administration', label: 'Administration', icon: Settings },
+];
+
+export default function App() {
+  const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceId>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Core SQLite Data
+  const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
+  const [engines, setEngines] = useState<EngineRecord[]>([]);
+  const [components, setComponents] = useState<ComponentRecord[]>([]);
+  const [inspections, setInspections] = useState<InspectionRecord[]>([]);
+  const [reports, setReports] = useState<ReportLogRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Cross-workspace navigation context
+  const [studioComponentId, setStudioComponentId] = useState<number | null>(null);
+  const [studioBladeIndex, setStudioBladeIndex] = useState<number | null>(null);
+  const [focusedInspectionId, setFocusedInspectionId] = useState<number | null>(null);
+
+  // Hardware camera probe
+  const [cameraStatus, setCameraStatus] = useState<'available' | 'unavailable' | 'checking'>('checking');
+
+  // Local authentication state (token held strictly in React memory)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [needsAdminSetup, setNeedsAdminSetup] = useState<boolean>(false);
+  const [envAdminConfigured, setEnvAdminConfigured] = useState<boolean>(false);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+
+  const loadWorkstationData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [dash, eng, comp, ins, rpts, authStatus] = await Promise.all([
+        apiRequest<DashboardPayload>('/api/dashboard'),
+        apiRequest<EngineRecord[]>('/api/engines'),
+        apiRequest<ComponentRecord[]>('/api/components'),
+        apiRequest<InspectionRecord[]>('/api/inspections'),
+        apiRequest<ReportLogRecord[]>('/api/reports'),
+        apiRequest<{
+          authenticated: boolean;
+          user: AuthUser | null;
+          needsAdminSetup: boolean;
+          envAdminConfigured: boolean;
+        }>('/api/auth/status', { token: authToken }),
+      ]);
+      setDashboard(dash);
+      setEngines(eng);
+      setComponents(comp);
+      setInspections(ins);
+      setReports(rpts);
+      setNeedsAdminSetup(authStatus.needsAdminSetup);
+      setEnvAdminConfigured(authStatus.envAdminConfigured);
+      if (authToken && !authStatus.authenticated) {
+        setAuthToken(null);
+        setAuthUser(null);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [authToken]);
+
+  useEffect(() => {
+    loadWorkstationData();
+  }, [loadWorkstationData]);
+
+  // Probe local camera availability safely without prompting permission on page load
+  useEffect(() => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      setCameraStatus('unavailable');
+      return;
+    }
+    navigator.mediaDevices
+      .enumerateDevices()
+      .then((devices) => {
+        const hasVideo = devices.some((d) => d.kind === 'videoinput');
+        setCameraStatus(hasVideo ? 'available' : 'unavailable');
+      })
+      .catch(() => setCameraStatus('unavailable'));
+  }, []);
+
+  const handleSignOut = async () => {
+    if (authToken) {
+      try {
+        await apiRequest('/api/auth/logout', { method: 'POST', token: authToken });
+      } catch {
+        // ignore network errors on logout
+      }
+    }
+    setAuthToken(null);
+    setAuthUser(null);
+  };
+
+  const navigateTo = (
+    workspace: WorkspaceId,
+    context?: { inspectionId?: number; componentId?: number; bladeIndex?: number }
+  ) => {
+    if (context?.componentId !== undefined) {
+      setStudioComponentId(context.componentId);
+    }
+    if (context?.bladeIndex !== undefined) {
+      setStudioBladeIndex(context.bladeIndex);
+    } else if (workspace === 'inspection-studio' && context?.componentId !== undefined) {
+      setStudioBladeIndex(null);
+    }
+    if (context?.inspectionId !== undefined) {
+      setFocusedInspectionId(context.inspectionId);
+    }
+    setActiveWorkspace(workspace);
+    setMobileMenuOpen(false);
+  };
+
+  const pendingCount = dashboard?.counts.pendingReviews ?? 0;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[#080d16] text-slate-100">
+      {/* Persistent Top Status Bar */}
+      <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#223047] bg-[#0b1220] px-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            aria-label="Toggle workspace navigation"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            className="border border-[#223047] bg-[#151f30] p-1.5 text-slate-300 lg:hidden"
+          >
+            {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          </button>
+          <span className="truncate text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap">
+            Aero-Engine QA & Maintenance Assistance System
+          </span>
+          <span className="hidden font-mono text-[11px] text-slate-400 md:inline whitespace-nowrap">
+            · 4 BRD Offline Workstation
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-4 text-xs">
+          <div className="hidden items-center gap-3 font-mono text-[11px] text-slate-300 xl:flex">
+            <span className="text-sky-400">OFFLINE LOCAL MODE</span>
+            <span className="text-slate-600">|</span>
+            <span className={dashboard?.systemStatus.databaseConnected ? 'text-emerald-400' : 'text-amber-400'}>
+              SQLITE: {dashboard?.systemStatus.databaseConnected ? 'CONNECTED' : 'SYNCING'}
+            </span>
+          </div>
+
+          {authUser ? (
+            <div className="flex items-center gap-2">
+              <span className="hidden font-mono text-[11px] text-slate-200 sm:inline whitespace-nowrap">
+                {authUser.fullName} · {authUser.role.toUpperCase()}
+              </span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="flex items-center gap-1.5 border border-[#223047] bg-[#151f30] px-2.5 py-1 text-xs text-slate-200 hover:border-sky-500/60 hover:text-white whitespace-nowrap"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="flex items-center gap-1.5 border border-sky-500 bg-sky-600 px-3 py-1 text-xs font-semibold text-white hover:bg-sky-500 whitespace-nowrap"
+            >
+              {needsAdminSetup ? <ShieldCheck className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+              {needsAdminSetup ? 'Setup Admin' : 'Sign In'}
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="flex flex-1">
+        {/* Persistent Left Sidebar Navigation */}
+        <aside
+          className={`${
+            mobileMenuOpen ? 'fixed inset-y-12 left-0 z-30 block' : 'hidden'
+          } w-60 shrink-0 border-r border-[#223047] bg-[#0b1220] lg:sticky lg:top-12 lg:block lg:h-[calc(100vh-3rem)] lg:overflow-y-auto`}
+        >
+          <nav aria-label="Main workspaces" className="flex h-full flex-col justify-between p-3">
+            <div className="space-y-0.5">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = activeWorkspace === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTo(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? 'border border-sky-500/50 bg-sky-500/15 text-sky-200'
+                        : 'border border-transparent text-slate-300 hover:bg-[#151f30] hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 truncate">
+                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-sky-400' : 'text-slate-400'}`} />
+                      {item.label}
+                    </span>
+                    {item.id === 'inspector-review' && pendingCount > 0 && (
+                      <span className="font-mono text-[11px] font-semibold text-amber-400">
+                        {pendingCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-4 border-t border-[#223047] pt-3 text-[11px] leading-relaxed text-slate-400">
+              <div className="font-semibold text-slate-300">4 BRD Inspection Assistance</div>
+              <p className="mt-1">
+                Does not independently certify airworthiness or replace a certified inspector.
+              </p>
+            </div>
+          </nav>
+        </aside>
+
+        {/* Main Engineering Workspace Stage */}
+        <main className="bg-tech-grid min-w-0 flex-1 p-4 lg:p-6">
+          {activeWorkspace === 'overview' && (
+            <OverviewWorkspace
+              dashboard={dashboard}
+              cameraStatus={cameraStatus}
+              loading={loading}
+              onRefresh={loadWorkstationData}
+              onNavigate={navigateTo}
+            />
+          )}
+
+          {activeWorkspace === 'engine-explorer' && (
+            <EngineExplorerWorkspace
+              engines={engines}
+              components={components}
+              onOpenInInspectionStudio={(_engId, compId) =>
+                navigateTo('inspection-studio', { componentId: compId })
+              }
+            />
+          )}
+
+          {activeWorkspace === 'inspection-studio' && (
+            <InspectionStudioWorkspace
+              engines={engines}
+              components={components}
+              preselectedComponentId={studioComponentId}
+              preselectedBladeIndex={studioBladeIndex}
+              authToken={authToken}
+              authUser={authUser}
+              onRequestSignIn={() => setAuthModalOpen(true)}
+              onInspectionSaved={() => {
+                loadWorkstationData();
+              }}
+              onOpenInDifferenceExplorer={(inspectionId) =>
+                navigateTo('difference-explorer', { inspectionId })
+              }
+            />
+          )}
+
+          {activeWorkspace === 'test-workspace' && <TestWorkspace />}
+
+          {activeWorkspace === 'difference-explorer' && (
+            <DifferenceExplorerWorkspace
+              inspections={inspections}
+              selectedInspectionId={focusedInspectionId}
+              onSelectInspectionId={setFocusedInspectionId}
+              onOpenInInspectorReview={(id) => navigateTo('inspector-review', { inspectionId: id })}
+            />
+          )}
+
+          {activeWorkspace === 'coverage-map' && (
+            <CoverageMapWorkspace
+              components={components}
+              inspections={inspections}
+              onInspectBlade={(componentId, bladeIndex) =>
+                navigateTo('inspection-studio', { componentId, bladeIndex })
+              }
+              onOpenInspectionDiff={(inspectionId) =>
+                navigateTo('difference-explorer', { inspectionId })
+              }
+            />
+          )}
+
+          {activeWorkspace === 'evidence-explorer' && (
+            <EvidenceExplorerWorkspace
+              inspections={inspections}
+              onOpenDifference={(id) => navigateTo('difference-explorer', { inspectionId: id })}
+              onOpenReview={(id) => navigateTo('inspector-review', { inspectionId: id })}
+              onOpenReport={(id) => navigateTo('reports', { inspectionId: id })}
+            />
+          )}
+
+          {activeWorkspace === 'inspector-review' && (
+            <InspectorReviewWorkspace
+              inspections={inspections}
+              selectedInspectionId={focusedInspectionId}
+              authToken={authToken}
+              authUser={authUser}
+              onRequestSignIn={() => setAuthModalOpen(true)}
+              onReviewSubmitted={() => {
+                loadWorkstationData();
+              }}
+              onOpenInDifferenceExplorer={(id) =>
+                navigateTo('difference-explorer', { inspectionId: id })
+              }
+            />
+          )}
+
+          {activeWorkspace === 'reports' && (
+            <ReportsWorkspace
+              inspections={inspections}
+              reports={reports}
+              selectedInspectionId={focusedInspectionId}
+              authToken={authToken}
+              authUser={authUser}
+              onRequestSignIn={() => setAuthModalOpen(true)}
+              onReportGenerated={loadWorkstationData}
+            />
+          )}
+
+          {activeWorkspace === 'administration' && (
+            <AdministrationWorkspace
+              engines={engines}
+              components={components}
+              authToken={authToken}
+              authUser={authUser}
+              needsAdminSetup={needsAdminSetup}
+              onRequestSignIn={() => setAuthModalOpen(true)}
+              onDataChanged={loadWorkstationData}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Local Authentication & First-Run Admin Claim Modal */}
+      <AuthModal
+        open={authModalOpen}
+        needsAdminSetup={needsAdminSetup}
+        envAdminConfigured={envAdminConfigured}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(token, user) => {
+          setAuthToken(token);
+          setAuthUser(user);
+          setNeedsAdminSetup(false);
+        }}
+      />
+    </div>
+  );
+}

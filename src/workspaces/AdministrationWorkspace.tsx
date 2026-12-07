@@ -1,0 +1,605 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Database, Lock, Plus, ShieldCheck, UserPlus, Users } from 'lucide-react';
+import { REFERENCE_IMAGE_LIBRARY } from '../constants/assets';
+import { apiRequest } from '../utils/api';
+import type {
+  AuditLogRecord,
+  AuthUser,
+  ComponentRecord,
+  EngineRecord,
+  EngineSectionId,
+  UserRole,
+} from '../types';
+
+interface AdministrationWorkspaceProps {
+  engines: EngineRecord[];
+  components: ComponentRecord[];
+  authToken: string | null;
+  authUser: AuthUser | null;
+  needsAdminSetup: boolean;
+  onRequestSignIn: () => void;
+  onDataChanged: () => void;
+}
+
+export function AdministrationWorkspace({
+  engines,
+  components,
+  authToken,
+  authUser,
+  needsAdminSetup,
+  onRequestSignIn,
+  onDataChanged,
+}: AdministrationWorkspaceProps) {
+  const [users, setUsers] = useState<AuthUser[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [adminSuccess, setAdminSuccess] = useState<string | null>(null);
+
+  // Add Engine Form
+  const [engSerial, setEngSerial] = useState('');
+  const [engModel, setEngModel] = useState('TF-2S-125');
+  const [engFamily, setEngFamily] = useState('Two-Spool Low-Bypass Turbofan');
+  const [engBay, setEngBay] = useState('4 BRD Hangar Bay 03 — Stand B');
+  const [engHours, setEngHours] = useState('420');
+  const [engCycles, setEngCycles] = useState('310');
+
+  // Add Component Form
+  const [compEngineId, setCompEngineId] = useState<number>(engines[0]?.id ?? 1);
+  const [compCode, setCompCode] = useState('');
+  const [compName, setCompName] = useState('');
+  const [compSection, setCompSection] = useState<EngineSectionId>('hpt');
+  const [compPartNo, setCompPartNo] = useState('PN-4BRD-HPT2-004');
+  const [compBlades, setCompBlades] = useState('32');
+  const [compMaterial, setCompMaterial] = useState('CMSX-4 Single-Crystal Nickel Superalloy');
+  const [compRefUrl, setCompRefUrl] = useState(REFERENCE_IMAGE_LIBRARY[0].imageUrl);
+
+  // Add User Form
+  const [newUsername, setNewUsername] = useState('');
+  const [newFullName, setNewFullName] = useState('');
+  const [newRole, setNewRole] = useState<UserRole>('inspector');
+  const [newBadge, setNewBadge] = useState('LIC-4BRD-205');
+  const [newPassword, setNewPassword] = useState('');
+
+  const isAdmin = authUser?.role === 'admin';
+  const canRegisterAssets = authUser && (authUser.role === 'admin' || authUser.role === 'inspector');
+
+  const loadAdminRecords = useCallback(async () => {
+    if (!authToken || !authUser) return;
+    try {
+      if (authUser.role === 'admin') {
+        const [u, logs] = await Promise.all([
+          apiRequest<AuthUser[]>('/api/users', { token: authToken }),
+          apiRequest<AuditLogRecord[]>('/api/audit-logs', { token: authToken }),
+        ]);
+        setUsers(u);
+        setAuditLogs(logs);
+      } else if (authUser.role === 'inspector') {
+        const logs = await apiRequest<AuditLogRecord[]>('/api/audit-logs', { token: authToken });
+        setAuditLogs(logs);
+      }
+    } catch {
+      // ignore if role does not allow
+    }
+  }, [authToken, authUser]);
+
+  useEffect(() => {
+    loadAdminRecords();
+  }, [loadAdminRecords]);
+
+  const handleRegisterEngine = async (e: FormEvent) => {
+    e.preventDefault();
+    setAdminError(null);
+    setAdminSuccess(null);
+    if (!authToken) {
+      onRequestSignIn();
+      return;
+    }
+    try {
+      await apiRequest('/api/engines', {
+        method: 'POST',
+        token: authToken,
+        body: {
+          serialNumber: engSerial,
+          modelCode: engModel,
+          engineFamily: engFamily,
+          bayLocation: engBay,
+          totalHours: Number(engHours),
+          totalCycles: Number(engCycles),
+        },
+      });
+      setAdminSuccess(`Registered engine ${engSerial.toUpperCase()} in local SQLite database.`);
+      setEngSerial('');
+      onDataChanged();
+      loadAdminRecords();
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Failed to register engine.');
+    }
+  };
+
+  const handleRegisterComponent = async (e: FormEvent) => {
+    e.preventDefault();
+    setAdminError(null);
+    setAdminSuccess(null);
+    if (!authToken) {
+      onRequestSignIn();
+      return;
+    }
+    try {
+      await apiRequest('/api/components', {
+        method: 'POST',
+        token: authToken,
+        body: {
+          engineId: compEngineId,
+          componentCode: compCode,
+          name: compName,
+          section: compSection,
+          partNumber: compPartNo,
+          bladeCount: Number(compBlades),
+          materialSpec: compMaterial,
+          referenceImageUrl: compRefUrl,
+        },
+      });
+      setAdminSuccess(`Registered component ${compCode.toUpperCase()} in local SQLite database.`);
+      setCompCode('');
+      setCompName('');
+      onDataChanged();
+      loadAdminRecords();
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Failed to register component.');
+    }
+  };
+
+  const handleCreateUser = async (e: FormEvent) => {
+    e.preventDefault();
+    setAdminError(null);
+    setAdminSuccess(null);
+    if (!authToken) {
+      onRequestSignIn();
+      return;
+    }
+    try {
+      await apiRequest('/api/users', {
+        method: 'POST',
+        token: authToken,
+        body: {
+          username: newUsername,
+          fullName: newFullName,
+          role: newRole,
+          badgeNumber: newBadge,
+          password: newPassword,
+        },
+      });
+      setAdminSuccess(`Created local ${newRole} account (${newUsername.toLowerCase()}).`);
+      setNewUsername('');
+      setNewFullName('');
+      setNewPassword('');
+      loadAdminRecords();
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Failed to create local user.');
+    }
+  };
+
+  const toggleUserActive = async (user: AuthUser) => {
+    if (!authToken) return;
+    setAdminError(null);
+    try {
+      await apiRequest(`/api/users/${user.id}`, {
+        method: 'PATCH',
+        token: authToken,
+        body: { active: !user.active },
+      });
+      loadAdminRecords();
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Failed to update account.');
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#223047] pb-3.5">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight text-slate-100">
+            Workstation Administration
+          </h1>
+          <p className="text-xs text-slate-400">
+            Local user role management (Technician / Certified Inspector / Administrator), engine & component registry, and offline audit trail
+          </p>
+        </div>
+
+        {!authUser ? (
+          <button
+            type="button"
+            onClick={onRequestSignIn}
+            className="flex items-center gap-1.5 border border-sky-500 bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+          >
+            {needsAdminSetup ? <ShieldCheck className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+            {needsAdminSetup ? 'Claim Local Administrator' : 'Sign In as Administrator'}
+          </button>
+        ) : (
+          <div className="font-mono text-xs text-slate-300">
+            Session: {authUser.fullName} · Role: <span className="text-sky-400 uppercase">{authUser.role}</span>
+          </div>
+        )}
+      </div>
+
+      {adminError && (
+        <div className="border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
+          {adminError}
+        </div>
+      )}
+      {adminSuccess && (
+        <div className="border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+          {adminSuccess}
+        </div>
+      )}
+
+      {!canRegisterAssets && (
+        <div className="border border-[#223047] bg-[#0f1724] p-5 text-xs text-slate-300">
+          {needsAdminSetup
+            ? 'First-run setup required: claim the local workstation Administrator account to manage users, engines, and components.'
+            : 'Sign in with an Administrator or Certified Inspector account to register assets or manage local workstation users.'}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        {/* Register Engine */}
+        <section className="border border-[#223047] bg-[#0f1724] p-4 xl:col-span-6">
+          <h2 className="mb-3 flex items-center gap-2 border-b border-[#223047] pb-2 text-xs font-semibold text-slate-100">
+            <Database className="h-4 w-4 text-sky-400" />
+            Register Aero-Engine ({engines.length} in SQLite)
+          </h2>
+          <form onSubmit={handleRegisterEngine} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="admin-eng-serial" className="mb-1 block text-[11px] text-slate-400">
+                Engine Serial Number
+              </label>
+              <input
+                id="admin-eng-serial"
+                type="text"
+                required
+                value={engSerial}
+                onChange={(e) => setEngSerial(e.target.value)}
+                placeholder="ENG-4BRD-042"
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-eng-model" className="mb-1 block text-[11px] text-slate-400">
+                Model Code
+              </label>
+              <input
+                id="admin-eng-model"
+                type="text"
+                required
+                value={engModel}
+                onChange={(e) => setEngModel(e.target.value)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="admin-eng-family" className="mb-1 block text-[11px] text-slate-400">
+                Engine Family / Architecture
+              </label>
+              <input
+                id="admin-eng-family"
+                type="text"
+                required
+                value={engFamily}
+                onChange={(e) => setEngFamily(e.target.value)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="admin-eng-bay" className="mb-1 block text-[11px] text-slate-400">
+                4 BRD Bay / Stand Location
+              </label>
+              <input
+                id="admin-eng-bay"
+                type="text"
+                required
+                value={engBay}
+                onChange={(e) => setEngBay(e.target.value)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-eng-hrs" className="mb-1 block text-[11px] text-slate-400">
+                Total Engine Hours
+              </label>
+              <input
+                id="admin-eng-hrs"
+                type="number"
+                min={0}
+                step="0.5"
+                value={engHours}
+                onChange={(e) => setEngHours(e.target.value)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-eng-cyc" className="mb-1 block text-[11px] text-slate-400">
+                Total Cycles
+              </label>
+              <input
+                id="admin-eng-cyc"
+                type="number"
+                min={0}
+                value={engCycles}
+                onChange={(e) => setEngCycles(e.target.value)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={!canRegisterAssets}
+                className="flex items-center gap-1.5 border border-sky-500 bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Register Engine in SQLite
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {/* Register Component */}
+        <section className="border border-[#223047] bg-[#0f1724] p-4 xl:col-span-6">
+          <h2 className="mb-3 flex items-center gap-2 border-b border-[#223047] pb-2 text-xs font-semibold text-slate-100">
+            <Database className="h-4 w-4 text-sky-400" />
+            Register Engine Component ({components.length} in SQLite)
+          </h2>
+          <form onSubmit={handleRegisterComponent} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="admin-comp-eng" className="mb-1 block text-[11px] text-slate-400">
+                Parent Engine
+              </label>
+              <select
+                id="admin-comp-eng"
+                value={compEngineId}
+                onChange={(e) => setCompEngineId(Number(e.target.value))}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              >
+                {engines.map((eng) => (
+                  <option key={eng.id} value={eng.id}>
+                    {eng.serialNumber} ({eng.modelCode})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="admin-comp-section" className="mb-1 block text-[11px] text-slate-400">
+                Engine Section
+              </label>
+              <select
+                id="admin-comp-section"
+                value={compSection}
+                onChange={(e) => setCompSection(e.target.value as EngineSectionId)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              >
+                <option value="fan">FAN</option>
+                <option value="lpc">LPC</option>
+                <option value="hpc">HPC</option>
+                <option value="combustor">COMBUSTOR</option>
+                <option value="hpt">HPT</option>
+                <option value="lpt">LPT</option>
+                <option value="exhaust">EXHAUST</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="admin-comp-code" className="mb-1 block text-[11px] text-slate-400">
+                Component Code
+              </label>
+              <input
+                id="admin-comp-code"
+                type="text"
+                required
+                value={compCode}
+                onChange={(e) => setCompCode(e.target.value)}
+                placeholder="HPT-STG2-014"
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-comp-name" className="mb-1 block text-[11px] text-slate-400">
+                Assembly Name
+              </label>
+              <input
+                id="admin-comp-name"
+                type="text"
+                required
+                value={compName}
+                onChange={(e) => setCompName(e.target.value)}
+                placeholder="HPT Stage 2 Blade Set"
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-comp-pn" className="mb-1 block text-[11px] text-slate-400">
+                Part Number
+              </label>
+              <input
+                id="admin-comp-pn"
+                type="text"
+                required
+                value={compPartNo}
+                onChange={(e) => setCompPartNo(e.target.value)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-comp-blades" className="mb-1 block text-[11px] text-slate-400">
+                Blade / Element Count
+              </label>
+              <input
+                id="admin-comp-blades"
+                type="number"
+                min={1}
+                max={240}
+                value={compBlades}
+                onChange={(e) => setCompBlades(e.target.value)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-comp-mat" className="mb-1 block text-[11px] text-slate-400">
+                Material Specification
+              </label>
+              <input
+                id="admin-comp-mat"
+                type="text"
+                required
+                value={compMaterial}
+                onChange={(e) => setCompMaterial(e.target.value)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-comp-ref" className="mb-1 block text-[11px] text-slate-400">
+                Baseline Reference Image
+              </label>
+              <select
+                id="admin-comp-ref"
+                value={compRefUrl}
+                onChange={(e) => setCompRefUrl(e.target.value)}
+                className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-1.5 text-xs text-slate-100"
+              >
+                {REFERENCE_IMAGE_LIBRARY.map((r) => (
+                  <option key={r.id} value={r.imageUrl}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={!canRegisterAssets}
+                className="flex items-center gap-1.5 border border-sky-500 bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Register Component in SQLite
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      {/* Local User & Role Management + Audit Trail */}
+      {isAdmin && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          <section className="space-y-4 border border-[#223047] bg-[#0f1724] p-4 xl:col-span-6">
+            <h2 className="flex items-center gap-2 border-b border-[#223047] pb-2 text-xs font-semibold text-slate-100">
+              <Users className="h-4 w-4 text-sky-400" />
+              Local Workstation Accounts & Role Control
+            </h2>
+
+            <form onSubmit={handleCreateUser} className="grid grid-cols-1 gap-2.5 border border-[#223047] bg-[#0b1220] p-3 sm:grid-cols-2">
+              <input
+                type="text"
+                required
+                aria-label="New account username"
+                placeholder="Username (e.g. r.kulkarni)"
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                className="border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              />
+              <input
+                type="text"
+                required
+                aria-label="New account full name"
+                placeholder="Full Name (e.g. Sgt. R. Kulkarni)"
+                value={newFullName}
+                onChange={(e) => setNewFullName(e.target.value)}
+                className="border border-[#223047] bg-[#080d16] px-2.5 py-1.5 text-xs text-slate-100"
+              />
+              <select
+                aria-label="New account role"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as UserRole)}
+                className="border border-[#223047] bg-[#080d16] px-2.5 py-1.5 text-xs text-slate-100"
+              >
+                <option value="technician">Maintenance Technician</option>
+                <option value="inspector">Certified Inspector</option>
+                <option value="admin">Administrator</option>
+              </select>
+              <input
+                type="text"
+                required
+                aria-label="New account badge number"
+                placeholder="Badge / License ID"
+                value={newBadge}
+                onChange={(e) => setNewBadge(e.target.value)}
+                className="border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                aria-label="New account password"
+                placeholder="Initial Password (min 8 chars)"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="border border-[#223047] bg-[#080d16] px-2.5 py-1.5 font-mono text-xs text-slate-100 sm:col-span-2"
+              />
+              <button
+                type="submit"
+                className="flex items-center justify-center gap-1.5 border border-sky-500 bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 sm:col-span-2"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                Create Local User Account
+              </button>
+            </form>
+
+            <div className="divide-y divide-[#1b293f] border border-[#223047]">
+              {users.map((u) => (
+                <div key={u.id} className="flex items-center justify-between px-3 py-2.5 text-xs">
+                  <div>
+                    <div className="font-medium text-slate-100">
+                      {u.fullName}{' '}
+                      <span className="font-mono text-[11px] text-sky-400">({u.username})</span>
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-400">
+                      {u.role.toUpperCase()} · {u.badgeNumber}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleUserActive(u)}
+                    disabled={u.id === authUser?.id}
+                    className={`border px-2.5 py-1 font-mono text-[11px] ${
+                      u.active
+                        ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'
+                        : 'border-rose-500/50 bg-rose-500/10 text-rose-300'
+                    } disabled:opacity-40`}
+                  >
+                    {u.active ? 'ACTIVE' : 'DISABLED'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="border border-[#223047] bg-[#0f1724] p-4 xl:col-span-6">
+            <h2 className="mb-3 border-b border-[#223047] pb-2 text-xs font-semibold text-slate-100">
+              Local Workstation Audit Log (Latest {auditLogs.length})
+            </h2>
+            <div className="max-h-96 divide-y divide-[#1b293f] overflow-y-auto border border-[#223047] bg-[#0b1220]">
+              {auditLogs.map((log) => (
+                <div key={log.id} className="px-3 py-2 text-[11px]">
+                  <div className="flex items-center justify-between font-mono">
+                    <span className="font-semibold text-sky-300">{log.action}</span>
+                    <span className="text-slate-500">{log.createdAt.slice(0, 19).replace('T', ' ')}</span>
+                  </div>
+                  <div className="mt-0.5 text-slate-300">{log.details}</div>
+                  <div className="font-mono text-[10px] text-slate-500">
+                    Actor: {log.actor} · Entity: {log.entityType}/{log.entityId}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

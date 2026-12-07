@@ -1,0 +1,332 @@
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { ArrowRight, RefreshCw } from 'lucide-react';
+import type { DashboardPayload, WorkspaceId } from '../types';
+import { formatInspectionStatusLabel } from '../utils/coverageMath';
+
+interface OverviewWorkspaceProps {
+  dashboard: DashboardPayload | null;
+  cameraStatus: 'available' | 'unavailable' | 'checking';
+  loading: boolean;
+  onRefresh: () => void;
+  onNavigate: (workspace: WorkspaceId, context?: { inspectionId?: number; componentId?: number }) => void;
+}
+
+export function OverviewWorkspace({
+  dashboard,
+  cameraStatus,
+  loading,
+  onRefresh,
+  onNavigate,
+}: OverviewWorkspaceProps) {
+  if (loading && !dashboard) {
+    return (
+      <div className="flex h-64 items-center justify-center border border-[#223047] bg-[#0f1724] text-xs text-slate-400">
+        Loading local SQLite inspection repository...
+      </div>
+    );
+  }
+
+  if (!dashboard) {
+    return (
+      <div className="border border-rose-500/40 bg-rose-950/20 p-5 text-xs text-rose-300">
+        Unable to load dashboard summary from local server.
+      </div>
+    );
+  }
+
+  const { counts, systemStatus, componentStatus, inspectionHistory, recentActivity } = dashboard;
+
+  const kpis = [
+    { label: 'Registered Engines', value: counts.registeredEngines, unit: 'UNITS', tone: 'text-slate-100' },
+    { label: 'Registered Components', value: counts.registeredComponents, unit: 'ASSEMBLIES', tone: 'text-slate-100' },
+    { label: 'Total Inspection Records', value: counts.totalInspections, unit: 'RECORDS', tone: 'text-sky-300' },
+    { label: 'Pending Inspector Reviews', value: counts.pendingReviews, unit: 'OPEN QUEUE', tone: counts.pendingReviews > 0 ? 'text-amber-300' : 'text-emerald-300' },
+    { label: 'Indications Requiring Review', value: counts.indicationsRequiringReview, unit: 'FLAGGED', tone: counts.indicationsRequiringReview > 0 ? 'text-rose-300' : 'text-emerald-300' },
+  ];
+
+  return (
+    <div className="space-y-5">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#223047] pb-3.5">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight text-slate-100">
+            Workstation Overview
+          </h1>
+          <p className="text-xs text-slate-400">
+            4 BRD local SQLite operational summary · Inspection assistance only (certified inspector sign-off mandatory)
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="flex items-center gap-1.5 border border-[#223047] bg-[#151f30] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500/60 hover:text-white whitespace-nowrap"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh Data
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('inspection-studio')}
+            className="flex items-center gap-1.5 border border-sky-500 bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 whitespace-nowrap"
+          >
+            Open Inspection Studio
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip — live SQLite counts */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        {kpis.map((item) => (
+          <div key={item.label} className="border border-[#223047] bg-[#0f1724] px-4 py-3.5">
+            <div className="text-xs text-slate-400">{item.label}</div>
+            <div className="mt-2 flex items-baseline gap-2">
+              <span className={`font-mono text-2xl font-semibold tabular-nums ${item.tone}`}>
+                {item.value}
+              </span>
+              <span className="font-mono text-[10px] text-slate-500">{item.unit}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Middle Row: Inspection History Chart + Local System Status */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <section className="border border-[#223047] bg-[#0f1724] xl:col-span-8">
+          <div className="flex items-center justify-between border-b border-[#223047] px-4 py-2.5">
+            <h2 className="text-xs font-semibold text-slate-100">
+              Inspection History (SQLite Recorded Activity)
+            </h2>
+            <div className="flex items-center gap-4 text-[11px] text-slate-400">
+              <span>Total Records</span>
+              <span className="text-sky-400">■ Approved</span>
+              <span className="text-amber-400">■ With Indications</span>
+            </div>
+          </div>
+          <div className="h-64 p-4">
+            {inspectionHistory.length === 0 ? (
+              <div className="flex h-full items-center justify-center text-xs text-slate-500">
+                No inspection history recorded in database yet.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={inspectionHistory} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                  <CartesianGrid stroke="#1e2d44" strokeDasharray="3 3" vertical={false} />
+                  <XAxis
+                    dataKey="date"
+                    stroke="#64748b"
+                    tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'monospace' }}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    stroke="#64748b"
+                    tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'monospace' }}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0b1220',
+                      border: '1px solid #223047',
+                      fontSize: '12px',
+                      color: '#f1f5f9',
+                    }}
+                  />
+                  <Bar dataKey="total" name="Total Inspections" fill="#334866" maxBarSize={28} />
+                  <Bar dataKey="approved" name="Approved" fill="#0ea5e9" maxBarSize={28} />
+                  <Bar dataKey="withIndications" name="Indications Flagged" fill="#f59e0b" maxBarSize={28} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </section>
+
+        <section className="flex flex-col border border-[#223047] bg-[#0f1724] xl:col-span-4">
+          <div className="border-b border-[#223047] px-4 py-2.5">
+            <h2 className="text-xs font-semibold text-slate-100">
+              Local Workstation System Status
+            </h2>
+          </div>
+          <div className="divide-y divide-[#1b293f] px-4 text-xs">
+            <div className="flex items-center justify-between py-3">
+              <span className="text-slate-400">Local Server Status</span>
+              <span className="font-mono font-medium text-emerald-400">
+                ● {systemStatus.serverStatus.toUpperCase()} (PORT 3000)
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-3">
+              <span className="text-slate-400">Database Connection</span>
+              <span className={`font-mono font-medium ${systemStatus.databaseConnected ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {systemStatus.databaseConnected ? `● CONNECTED (${systemStatus.databasePath})` : '✖ DISCONNECTED'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-3">
+              <span className="text-slate-400">Camera Availability</span>
+              <span
+                className={`font-mono font-medium ${
+                  cameraStatus === 'available'
+                    ? 'text-emerald-400'
+                    : cameraStatus === 'checking'
+                      ? 'text-slate-400'
+                      : 'text-amber-400'
+                }`}
+              >
+                {cameraStatus === 'available'
+                  ? '● VIDEO INPUT DETECTED'
+                  : cameraStatus === 'checking'
+                    ? 'CHECKING HARDWARE...'
+                    : '▲ NO HARDWARE CAMERA (UPLOAD/SAMPLE READY)'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-3">
+              <span className="text-slate-400">Offline Operation Mode</span>
+              <span className="font-mono font-medium text-sky-400">
+                ● ENFORCED LOCAL-ONLY
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-3">
+              <span className="text-slate-400">Local Evidence Uploads</span>
+              <span className="font-mono text-slate-200">{systemStatus.localUploadsCount} files on disk</span>
+            </div>
+          </div>
+          <div className="mt-auto border-t border-[#223047] bg-[#0b1220] px-4 py-2.5 text-[11px] text-slate-400">
+            All metrics reflect live SQLite queries. No external cloud calls or internet dependencies.
+          </div>
+        </section>
+      </div>
+
+      {/* Bottom Row: Component Inspection Status + Recent Activity */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <section className="border border-[#223047] bg-[#0f1724] xl:col-span-7">
+          <div className="flex items-center justify-between border-b border-[#223047] px-4 py-2.5">
+            <h2 className="text-xs font-semibold text-slate-100">Component Inspection Status</h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('coverage-map')}
+              className="text-xs text-sky-400 hover:text-sky-300"
+            >
+              Open Coverage Map
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#223047] bg-[#0b1220] text-[11px] text-slate-400">
+                  <th className="px-4 py-2 font-medium">Component</th>
+                  <th className="px-3 py-2 font-medium">Engine</th>
+                  <th className="px-3 py-2 font-medium">Coverage</th>
+                  <th className="px-3 py-2 font-medium">Indications</th>
+                  <th className="px-3 py-2 font-medium">Status</th>
+                  <th className="px-4 py-2 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1b293f]">
+                {componentStatus.map((comp) => {
+                  const pct = Math.round((comp.inspectedBlades / Math.max(1, comp.bladeCount)) * 100);
+                  return (
+                    <tr key={comp.componentId} className="hover:bg-[#151f30]/70">
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium text-slate-100">{comp.name}</div>
+                        <div className="font-mono text-[11px] text-slate-400">{comp.componentCode}</div>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-slate-300 whitespace-nowrap">{comp.engineSerial}</td>
+                      <td className="px-3 py-2.5 font-mono text-slate-200 whitespace-nowrap">
+                        {comp.inspectedBlades}/{comp.bladeCount} ({pct}%)
+                      </td>
+                      <td className="px-3 py-2.5 font-mono whitespace-nowrap">
+                        <span className={comp.indicationsCount > 0 ? 'text-amber-400 font-semibold' : 'text-slate-400'}>
+                          {comp.indicationsCount}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-[11px] whitespace-nowrap">
+                        {comp.indicationsCount > 0 ? (
+                          <span className="text-amber-400">▲ Review Req.</span>
+                        ) : comp.totalRecords > 0 ? (
+                          <span className="text-emerald-400">● Active</span>
+                        ) : (
+                          <span className="text-slate-400">○ Awaiting</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('inspection-studio', { componentId: comp.componentId })}
+                          className="text-sky-400 hover:text-sky-300 whitespace-nowrap"
+                        >
+                          Inspect
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className="border border-[#223047] bg-[#0f1724] xl:col-span-5">
+          <div className="flex items-center justify-between border-b border-[#223047] px-4 py-2.5">
+            <h2 className="text-xs font-semibold text-slate-100">Recent Inspection Activity</h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('evidence-explorer')}
+              className="text-xs text-sky-400 hover:text-sky-300"
+            >
+              View All Evidence
+            </button>
+          </div>
+          <div className="divide-y divide-[#1b293f]">
+            {recentActivity.map((rec) => (
+              <div
+                key={rec.id}
+                className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[#151f30]/60"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono font-semibold text-sky-300">{rec.recordCode}</span>
+                    <span className="text-slate-500">·</span>
+                    <span className="truncate font-medium text-slate-100">{rec.componentName}</span>
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
+                    <span>S/N {rec.serialNumber}</span>
+                    <span>·</span>
+                    <span>{rec.indicationsCount} ind</span>
+                    <span>·</span>
+                    <span>{rec.createdAt.slice(0, 10)}</span>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <span
+                    className={`font-mono text-[11px] ${
+                      rec.status === 'approved'
+                        ? 'text-emerald-400'
+                        : rec.status === 'rejected'
+                          ? 'text-rose-400'
+                          : 'text-amber-400'
+                    }`}
+                  >
+                    {formatInspectionStatusLabel(rec.status)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('difference-explorer', { inspectionId: rec.id })}
+                    className="border border-[#223047] bg-[#151f30] px-2 py-1 text-[11px] text-slate-200 hover:border-sky-500/60 hover:text-sky-200"
+                  >
+                    Diff
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

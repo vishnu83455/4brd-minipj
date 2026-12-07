@@ -1,0 +1,6 @@
+{
+  "name": "Aero-Engine Quality Assurance and Maintenance Assistance System",
+  "description": "Offline aircraft engine visual inspection, reference comparison, geometric deviation analysis, evidence management, and maintenance review workstation for 4 BRD.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

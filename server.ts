@@ -1,0 +1,976 @@
+import 'dotenv/config';
+import express from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import { db, DB_PATH, UPLOADS_DIR, initializeDatabase } from './src/server/db';
+import {
+  createSession,
+  deleteSession,
+  extractBearerToken,
+  getUserBySessionToken,
+  hasAdminConfigured,
+  hashPassword,
+  requireAuth,
+  verifyPassword,
+  writeAuditLog,
+  type AuthedRequest,
+} from './src/server/auth';
+import type {
+  ComponentRecord,
+  DashboardPayload,
+  EngineRecord,
+  EngineSectionId,
+  InspectionRecord,
+  InspectionStatus,
+  UserRole,
+} from './src/types';
+
+initializeDatabase();
+
+const app = express();
+const PORT = Number(process.env.PORT) || 3000;
+
+app.use(express.json({ limit: '15mb' }));
+
+// Security headers suitable for embedded preview and offline workstation
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
+
+const VALID_SECTIONS: EngineSectionId[] = ['fan', 'lpc', 'hpc', 'combustor', 'hpt', 'lpt', 'exhaust'];
+const VALID_ROLES: UserRole[] = ['technician', 'inspector', 'admin'];
+const VALID_REVIEW_STATUSES: InspectionStatus[] = ['approved', 'hold', 'rejected'];
+const SAFE_UPLOAD_FILENAME = /^[a-f0-9-]+\.(jpg|jpeg|png|webp)$/;
+
+function mapInspectionRow(row: Record<string, unknown>): InspectionRecord {
+  return {
+    id: Number(row.id),
+    recordCode: String(row.record_code),
+    engineId: Number(row.engine_id),
+    engineSerial: String(row.engine_serial ?? ''),
+    engineModel: String(row.engine_model ?? ''),
+    componentId: Number(row.component_id),
+    componentCode: String(row.component_code ?? ''),
+    componentName: String(row.component_name ?? ''),
+    componentSection: String(row.component_section ?? 'hpt') as EngineSectionId,
+    serialNumber: String(row.serial_number),
+    bladeIndex: Number(row.blade_index),
+    inspectionType: String(row.inspection_type),
+    technicianName: String(row.technician_name),
+    referenceImageUrl: String(row.reference_image_url),
+    capturedImageUrl: String(row.captured_image_url),
+    metadata: JSON.parse(String(row.metadata_json)),
+    qualityMetrics: JSON.parse(String(row.quality_metrics_json)),
+    diffAnalysis: JSON.parse(String(row.diff_analysis_json)),
+    geometryDeviation: JSON.parse(String(row.geometry_deviation_json)),
+    indicationsCount: Number(row.indications_count),
+    maxDeviationMm: Number(row.max_deviation_mm),
+    status: String(row.status) as InspectionStatus,
+    reviewNotes: String(row.review_notes ?? ''),
+    reviewedBy: row.reviewed_by ? String(row.reviewed_by) : null,
+    reviewedAt: row.reviewed_at ? String(row.reviewed_at) : null,
+    createdAt: String(row.created_at),
+  };
+}
+
+function getAllInspections(): InspectionRecord[] {
+  const rows = db
+    .prepare(
+      `
+      SELECT i.*,
+             e.serial_number AS engine_serial,
+             e.model_code AS engine_model,
+             c.component_code,
+             c.name AS component_name,
+             c.section AS component_section
+      FROM inspections i
+      JOIN engines e ON e.id = i.engine_id
+      JOIN components c ON c.id = i.component_id
+      ORDER BY i.created_at DESC, i.id DESC
+      `
+    )
+    .all() as Record<string, unknown>[];
+  return rows.map(mapInspectionRow);
+}
+
+// ---------- Health & Auth ----------
+
+app.get('/api/health', (_req, res) => {
+  try {
+    db.prepare('SELECT 1').get();
+    const uploadFiles = fs.existsSync(UPLOADS_DIR) ? fs.readdirSync(UPLOADS_DIR).length : 0;
+    res.json({
+      serverStatus: 'online',
+      databaseConnected: true,
+      databasePath: path.basename(DB_PATH),
+      offlineMode: true,
+      localUploadsCount: uploadFiles,
+      serverTimestamp: new Date().toISOString(),
+    });
+  } catch {
+    res.status(500).json({
+      serverStatus: 'online',
+      databaseConnected: false,
+      offlineMode: true,
+    });
+  }
+});
+
+app.get('/api/auth/status', (req, res) => {
+  const token = extractBearerToken(req);
+  const user = token ? getUserBySessionToken(token) : null;
+  const envOverride = (process.env.ADMIN_PASSCODE ?? '').trim().length > 0;
+  res.json({
+    authenticated: Boolean(user),
+    user,
+    needsAdminSetup: !hasAdminConfigured(),
+    envAdminConfigured: envOverride,
+  });
+});
+
+app.post('/api/auth/bootstrap-admin', (req, res) => {
+  if (hasAdminConfigured()) {
+    res.status(409).json({ error: 'Administrator account is already configured. Please sign in.' });
+    return;
+  }
+
+  const username = String(req.body?.username ?? '').trim().toLowerCase();
+  const fullName = String(req.body?.fullName ?? '').trim();
+  const badgeNumber = String(req.body?.badgeNumber ?? '').trim();
+  const password = String(req.body?.password ?? '');
+
+  if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+    res.status(400).json({ error: 'Username must be 3-32 characters (letters, numbers, ., _, -).' });
+    return;
+  }
+  if (fullName.length < 2 || fullName.length > 80) {
+    res.status(400).json({ error: 'Full name must be 2-80 characters.' });
+    return;
+  }
+  if (badgeNumber.length < 2 || badgeNumber.length > 32) {
+    res.status(400).json({ error: 'Badge / license number is required.' });
+    return;
+  }
+  if (password.length < 8) {
+    res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    return;
+  }
+
+  const { hash, salt } = hashPassword(password);
+  const now = new Date().toISOString();
+
+  try {
+    const result = db
+      .prepare(
+        `
+        INSERT INTO users (username, full_name, role, badge_number, password_hash, salt, active, created_at)
+        VALUES (?, ?, 'admin', ?, ?, ?, 1, ?)
+        `
+      )
+      .run(username, fullName, badgeNumber, hash, salt, now);
+
+    const userId = Number(result.lastInsertRowid);
+    const session = createSession(userId);
+    writeAuditLog(username, 'ADMIN_CLAIMED', 'user', String(userId), `Initial local administrator claimed (${badgeNumber}).`);
+
+    res.status(201).json({
+      token: session.token,
+      expiresAt: session.expiresAt,
+      user: {
+        id: userId,
+        username,
+        fullName,
+        role: 'admin' as UserRole,
+        badgeNumber,
+        active: true,
+        createdAt: now,
+      },
+    });
+  } catch {
+    res.status(409).json({ error: 'Administrator setup already completed or username exists.' });
+  }
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const username = String(req.body?.username ?? '').trim().toLowerCase();
+  const password = String(req.body?.password ?? '');
+
+  if (!username || !password) {
+    res.status(400).json({ error: 'Username and password are required.' });
+    return;
+  }
+
+  // Optional process.env.ADMIN_PASSCODE override for "admin" account
+  const envPasscode = (process.env.ADMIN_PASSCODE ?? '').trim();
+  if (envPasscode.length > 0 && username === 'admin') {
+    const expectedBuf = Buffer.from(envPasscode, 'utf8');
+    const providedBuf = Buffer.from(password, 'utf8');
+    const matches =
+      expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
+    if (matches) {
+      let existing = db.prepare("SELECT * FROM users WHERE username = 'admin'").get() as
+        | { id: number; username: string; full_name: string; role: UserRole; badge_number: string; active: number; created_at: string }
+        | undefined;
+      if (!existing) {
+        const { hash, salt } = hashPassword(envPasscode);
+        const now = new Date().toISOString();
+        const inserted = db
+          .prepare(
+            "INSERT INTO users (username, full_name, role, badge_number, password_hash, salt, active, created_at) VALUES ('admin', '4 BRD Chief Administrator', 'admin', 'LIC-4BRD-ADMIN', ?, ?, 1, ?)"
+          )
+          .run(hash, salt, now);
+        existing = {
+          id: Number(inserted.lastInsertRowid),
+          username: 'admin',
+          full_name: '4 BRD Chief Administrator',
+          role: 'admin',
+          badge_number: 'LIC-4BRD-ADMIN',
+          active: 1,
+          created_at: now,
+        };
+      }
+      const session = createSession(existing.id);
+      writeAuditLog(existing.username, 'USER_SIGN_IN', 'user', String(existing.id), 'Authenticated via configured environment passcode.');
+      res.json({
+        token: session.token,
+        expiresAt: session.expiresAt,
+        user: {
+          id: existing.id,
+          username: existing.username,
+          fullName: existing.full_name,
+          role: existing.role,
+          badgeNumber: existing.badge_number,
+          active: Boolean(existing.active),
+          createdAt: existing.created_at,
+        },
+      });
+      return;
+    }
+  }
+
+  const userRow = db
+    .prepare('SELECT * FROM users WHERE username = ?')
+    .get(username) as
+    | {
+        id: number;
+        username: string;
+        full_name: string;
+        role: UserRole;
+        badge_number: string;
+        password_hash: string;
+        salt: string;
+        active: number;
+        created_at: string;
+      }
+    | undefined;
+
+  if (!userRow || !userRow.active || !verifyPassword(password, userRow.password_hash, userRow.salt)) {
+    res.status(401).json({ error: 'Invalid workstation credentials or inactive account.' });
+    return;
+  }
+
+  const session = createSession(userRow.id);
+  writeAuditLog(userRow.username, 'USER_SIGN_IN', 'user', String(userRow.id), `Signed in as ${userRow.role}.`);
+
+  res.json({
+    token: session.token,
+    expiresAt: session.expiresAt,
+    user: {
+      id: userRow.id,
+      username: userRow.username,
+      fullName: userRow.full_name,
+      role: userRow.role,
+      badgeNumber: userRow.badge_number,
+      active: Boolean(userRow.active),
+      createdAt: userRow.created_at,
+    },
+  });
+});
+
+app.post('/api/auth/logout', requireAuth(), (req: AuthedRequest, res) => {
+  if (req.authToken) {
+    deleteSession(req.authToken);
+  }
+  if (req.authUser) {
+    writeAuditLog(req.authUser.username, 'USER_SIGN_OUT', 'user', String(req.authUser.id), 'Ended workstation session.');
+  }
+  res.json({ ok: true });
+});
+
+// ---------- Dashboard Overview ----------
+
+app.get('/api/dashboard', (_req, res) => {
+  const registeredEngines = (db.prepare('SELECT COUNT(*) AS count FROM engines').get() as { count: number }).count;
+  const registeredComponents = (db.prepare('SELECT COUNT(*) AS count FROM components').get() as { count: number }).count;
+  const totalInspections = (db.prepare('SELECT COUNT(*) AS count FROM inspections').get() as { count: number }).count;
+  const pendingReviews = (
+    db.prepare("SELECT COUNT(*) AS count FROM inspections WHERE status IN ('pending_review', 'hold')").get() as { count: number }
+  ).count;
+  const indicationsRequiringReview = (
+    db
+      .prepare(
+        "SELECT COALESCE(SUM(indications_count), 0) AS total FROM inspections WHERE status IN ('pending_review', 'hold') AND indications_count > 0"
+      )
+      .get() as { total: number }
+  ).total;
+
+  const componentRows = db
+    .prepare(
+      `
+      SELECT c.id AS component_id, c.component_code, c.name, c.section, c.blade_count, c.status,
+             e.serial_number AS engine_serial,
+             COUNT(DISTINCT i.blade_index) AS inspected_blades,
+             COUNT(i.id) AS total_records,
+             SUM(CASE WHEN i.status IN ('pending_review', 'hold') THEN 1 ELSE 0 END) AS pending_records,
+             COALESCE(SUM(i.indications_count), 0) AS indications_count,
+             MAX(i.created_at) AS last_inspected_at
+      FROM components c
+      JOIN engines e ON e.id = c.engine_id
+      LEFT JOIN inspections i ON i.component_id = c.id
+      GROUP BY c.id
+      ORDER BY e.serial_number ASC, c.id ASC
+      `
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const historyRows = db
+    .prepare(
+      `
+      SELECT substr(created_at, 1, 10) AS date,
+             COUNT(*) AS total,
+             SUM(CASE WHEN indications_count > 0 THEN 1 ELSE 0 END) AS with_indications,
+             SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved
+      FROM inspections
+      GROUP BY substr(created_at, 1, 10)
+      ORDER BY date ASC
+      LIMIT 30
+      `
+    )
+    .all() as Array<{ date: string; total: number; with_indications: number; approved: number }>;
+
+  const recentActivity = getAllInspections().slice(0, 8);
+  const uploadFiles = fs.existsSync(UPLOADS_DIR) ? fs.readdirSync(UPLOADS_DIR).length : 0;
+
+  const payload: DashboardPayload = {
+    counts: {
+      registeredEngines,
+      registeredComponents,
+      totalInspections,
+      pendingReviews,
+      indicationsRequiringReview,
+    },
+    systemStatus: {
+      serverStatus: 'online',
+      databaseConnected: true,
+      databasePath: path.basename(DB_PATH),
+      offlineMode: true,
+      localUploadsCount: uploadFiles,
+      serverTimestamp: new Date().toISOString(),
+    },
+    componentStatus: componentRows.map((r) => ({
+      componentId: Number(r.component_id),
+      componentCode: String(r.component_code),
+      name: String(r.name),
+      section: String(r.section) as EngineSectionId,
+      engineSerial: String(r.engine_serial),
+      bladeCount: Number(r.blade_count),
+      inspectedBlades: Number(r.inspected_blades),
+      totalRecords: Number(r.total_records),
+      pendingRecords: Number(r.pending_records ?? 0),
+      indicationsCount: Number(r.indications_count ?? 0),
+      status: String(r.status),
+      lastInspectedAt: r.last_inspected_at ? String(r.last_inspected_at) : null,
+    })),
+    inspectionHistory: historyRows.map((h) => ({
+      date: h.date,
+      total: Number(h.total),
+      withIndications: Number(h.with_indications),
+      approved: Number(h.approved),
+    })),
+    recentActivity,
+  };
+
+  res.json(payload);
+});
+
+// ---------- Engines & Components ----------
+
+app.get('/api/engines', (_req, res) => {
+  const rows = db
+    .prepare(
+      `
+      SELECT e.*,
+             (SELECT COUNT(*) FROM components c WHERE c.engine_id = e.id) AS component_count,
+             (SELECT COUNT(*) FROM inspections i WHERE i.engine_id = e.id) AS inspection_count
+      FROM engines e
+      ORDER BY e.id ASC
+      `
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const engines: EngineRecord[] = rows.map((r) => ({
+    id: Number(r.id),
+    serialNumber: String(r.serial_number),
+    modelCode: String(r.model_code),
+    engineFamily: String(r.engine_family),
+    status: String(r.status),
+    bayLocation: String(r.bay_location),
+    totalHours: Number(r.total_hours),
+    totalCycles: Number(r.total_cycles),
+    notes: String(r.notes),
+    createdAt: String(r.created_at),
+    componentCount: Number(r.component_count),
+    inspectionCount: Number(r.inspection_count),
+  }));
+
+  res.json(engines);
+});
+
+app.post('/api/engines', requireAuth(['admin', 'inspector']), (req: AuthedRequest, res) => {
+  const serialNumber = String(req.body?.serialNumber ?? '').trim().toUpperCase();
+  const modelCode = String(req.body?.modelCode ?? '').trim();
+  const engineFamily = String(req.body?.engineFamily ?? '').trim();
+  const bayLocation = String(req.body?.bayLocation ?? '').trim();
+  const totalHours = Number(req.body?.totalHours ?? 0);
+  const totalCycles = Math.round(Number(req.body?.totalCycles ?? 0));
+  const notes = String(req.body?.notes ?? '').trim();
+
+  if (!serialNumber || serialNumber.length < 3 || !modelCode || !engineFamily || !bayLocation) {
+    res.status(400).json({ error: 'Serial number, model code, engine family, and bay location are required.' });
+    return;
+  }
+  if (!Number.isFinite(totalHours) || totalHours < 0 || !Number.isFinite(totalCycles) || totalCycles < 0) {
+    res.status(400).json({ error: 'Hours and cycles must be non-negative numbers.' });
+    return;
+  }
+
+  try {
+    const now = new Date().toISOString();
+    const result = db
+      .prepare(
+        `
+        INSERT INTO engines (serial_number, model_code, engine_family, status, bay_location, total_hours, total_cycles, notes, created_at)
+        VALUES (?, ?, ?, 'in_inspection', ?, ?, ?, ?, ?)
+        `
+      )
+      .run(serialNumber, modelCode, engineFamily, bayLocation, totalHours, totalCycles, notes, now);
+
+    const id = Number(result.lastInsertRowid);
+    writeAuditLog(req.authUser!.username, 'ENGINE_REGISTERED', 'engine', String(id), `Registered engine ${serialNumber} (${modelCode}).`);
+    res.status(201).json({
+      id,
+      serialNumber,
+      modelCode,
+      engineFamily,
+      status: 'in_inspection',
+      bayLocation,
+      totalHours,
+      totalCycles,
+      notes,
+      createdAt: now,
+    });
+  } catch {
+    res.status(409).json({ error: 'An engine with that serial number already exists.' });
+  }
+});
+
+app.get('/api/components', (req, res) => {
+  const engineIdParam = req.query.engineId ? Number(req.query.engineId) : null;
+  const sql = `
+    SELECT c.*, e.serial_number AS engine_serial,
+           (SELECT COUNT(DISTINCT i.blade_index) FROM inspections i WHERE i.component_id = c.id) AS inspected_count,
+           (SELECT COALESCE(SUM(i.indications_count), 0) FROM inspections i WHERE i.component_id = c.id) AS indication_count,
+           (SELECT MAX(i.created_at) FROM inspections i WHERE i.component_id = c.id) AS last_inspected_at
+    FROM components c
+    JOIN engines e ON e.id = c.engine_id
+    ${engineIdParam ? 'WHERE c.engine_id = ?' : ''}
+    ORDER BY c.engine_id ASC, c.id ASC
+  `;
+  const rows = (engineIdParam ? db.prepare(sql).all(engineIdParam) : db.prepare(sql).all()) as Array<Record<string, unknown>>;
+
+  const components: ComponentRecord[] = rows.map((r) => ({
+    id: Number(r.id),
+    engineId: Number(r.engine_id),
+    engineSerial: String(r.engine_serial),
+    componentCode: String(r.component_code),
+    name: String(r.name),
+    section: String(r.section) as EngineSectionId,
+    partNumber: String(r.part_number),
+    bladeCount: Number(r.blade_count),
+    inspectionIntervalHrs: Number(r.inspection_interval_hrs),
+    materialSpec: String(r.material_spec),
+    referenceImageUrl: String(r.reference_image_url),
+    status: String(r.status),
+    createdAt: String(r.created_at),
+    inspectedCount: Number(r.inspected_count),
+    indicationCount: Number(r.indication_count),
+    lastInspectedAt: r.last_inspected_at ? String(r.last_inspected_at) : null,
+  }));
+
+  res.json(components);
+});
+
+app.post('/api/components', requireAuth(['admin', 'inspector']), (req: AuthedRequest, res) => {
+  const engineId = Number(req.body?.engineId);
+  const componentCode = String(req.body?.componentCode ?? '').trim().toUpperCase();
+  const name = String(req.body?.name ?? '').trim();
+  const section = String(req.body?.section ?? '').trim() as EngineSectionId;
+  const partNumber = String(req.body?.partNumber ?? '').trim().toUpperCase();
+  const bladeCount = Math.round(Number(req.body?.bladeCount ?? 1));
+  const inspectionIntervalHrs = Math.round(Number(req.body?.inspectionIntervalHrs ?? 250));
+  const materialSpec = String(req.body?.materialSpec ?? '').trim();
+  const referenceImageUrl = String(req.body?.referenceImageUrl ?? '').trim();
+
+  if (!Number.isInteger(engineId) || !componentCode || !name || !partNumber || !materialSpec) {
+    res.status(400).json({ error: 'Engine, component code, name, part number, and material spec are required.' });
+    return;
+  }
+  if (!VALID_SECTIONS.includes(section)) {
+    res.status(400).json({ error: 'Invalid engine section.' });
+    return;
+  }
+  if (bladeCount < 1 || bladeCount > 240) {
+    res.status(400).json({ error: 'Blade count must be between 1 and 240.' });
+    return;
+  }
+  if (!referenceImageUrl.startsWith('/src/assets/images/') && !referenceImageUrl.startsWith('/api/uploads/')) {
+    res.status(400).json({ error: 'Reference image must be a locally stored asset or local upload.' });
+    return;
+  }
+
+  try {
+    const now = new Date().toISOString();
+    const result = db
+      .prepare(
+        `
+        INSERT INTO components (
+          engine_id, component_code, name, section, part_number, blade_count,
+          inspection_interval_hrs, material_spec, reference_image_url, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_inspection', ?)
+        `
+      )
+      .run(
+        engineId,
+        componentCode,
+        name,
+        section,
+        partNumber,
+        bladeCount,
+        inspectionIntervalHrs,
+        materialSpec,
+        referenceImageUrl,
+        now
+      );
+
+    const id = Number(result.lastInsertRowid);
+    writeAuditLog(req.authUser!.username, 'COMPONENT_REGISTERED', 'component', String(id), `Registered component ${componentCode} (${name}).`);
+    res.status(201).json({ id, componentCode, name, section });
+  } catch {
+    res.status(409).json({ error: 'Component code already exists or target engine not found.' });
+  }
+});
+
+// ---------- Local Evidence Image Uploads ----------
+
+app.post('/api/uploads', requireAuth(['technician', 'inspector', 'admin']), (req: AuthedRequest, res) => {
+  const dataUrl = String(req.body?.dataUrl ?? '');
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    res.status(400).json({ error: 'Invalid image payload. Expected JPEG, PNG, or WEBP base64 data.' });
+    return;
+  }
+
+  const mimeType = match[1];
+  const base64Body = match[2];
+  const buffer = Buffer.from(base64Body, 'base64');
+
+  if (buffer.length < 16 || buffer.length > 10 * 1024 * 1024) {
+    res.status(400).json({ error: 'Image size must be between 16 bytes and 10 MB.' });
+    return;
+  }
+
+  // Validate magic bytes
+  const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  const isWebp =
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
+  let ext = 'jpg';
+  if (mimeType === 'image/jpeg' && isJpeg) ext = 'jpg';
+  else if (mimeType === 'image/png' && isPng) ext = 'png';
+  else if (mimeType === 'image/webp' && isWebp) ext = 'webp';
+  else {
+    res.status(400).json({ error: 'Image binary signature does not match declared MIME type.' });
+    return;
+  }
+
+  const filename = `${crypto.randomUUID()}.${ext}`;
+  const resolvedPath = path.resolve(UPLOADS_DIR, filename);
+  if (!resolvedPath.startsWith(UPLOADS_DIR + path.sep)) {
+    res.status(400).json({ error: 'Invalid upload path.' });
+    return;
+  }
+
+  fs.writeFileSync(resolvedPath, buffer);
+  writeAuditLog(req.authUser!.username, 'EVIDENCE_IMAGE_STORED', 'upload', filename, `Stored local inspection image (${buffer.length} bytes).`);
+  res.status(201).json({ url: `/api/uploads/${filename}`, bytes: buffer.length });
+});
+
+app.get('/api/uploads/:filename', (req, res) => {
+  const filename = String(req.params.filename ?? '');
+  if (!SAFE_UPLOAD_FILENAME.test(filename)) {
+    res.status(400).json({ error: 'Invalid filename.' });
+    return;
+  }
+  const resolvedPath = path.resolve(UPLOADS_DIR, filename);
+  if (!resolvedPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+    res.status(404).json({ error: 'Image not found.' });
+    return;
+  }
+  res.sendFile(resolvedPath);
+});
+
+// ---------- Inspections & Inspector Review ----------
+
+app.get('/api/inspections', (_req, res) => {
+  res.json(getAllInspections());
+});
+
+app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), (req: AuthedRequest, res) => {
+  const engineId = Number(req.body?.engineId);
+  const componentId = Number(req.body?.componentId);
+  const serialNumber = String(req.body?.serialNumber ?? '').trim().toUpperCase();
+  const bladeIndex = Math.round(Number(req.body?.bladeIndex ?? 1));
+  const inspectionType = String(req.body?.inspectionType ?? '').trim();
+  const referenceImageUrl = String(req.body?.referenceImageUrl ?? '').trim();
+  const capturedImageUrl = String(req.body?.capturedImageUrl ?? '').trim();
+  const metadata = req.body?.metadata;
+  const qualityMetrics = req.body?.qualityMetrics;
+  const diffAnalysis = req.body?.diffAnalysis;
+  const geometryDeviation = req.body?.geometryDeviation;
+
+  if (!Number.isInteger(engineId) || !Number.isInteger(componentId) || !serialNumber || !inspectionType) {
+    res.status(400).json({ error: 'Engine, component, serial number, and inspection type are required.' });
+    return;
+  }
+  if (
+    (!referenceImageUrl.startsWith('/src/assets/images/') && !referenceImageUrl.startsWith('/api/uploads/')) ||
+    (!capturedImageUrl.startsWith('/src/assets/images/') && !capturedImageUrl.startsWith('/api/uploads/'))
+  ) {
+    res.status(400).json({ error: 'Reference and captured images must be locally hosted evidence paths.' });
+    return;
+  }
+  if (!metadata || !qualityMetrics || !diffAnalysis || !geometryDeviation) {
+    res.status(400).json({ error: 'Inspection metadata, quality metrics, CV difference, and geometry data are required.' });
+    return;
+  }
+
+  const componentRow = db.prepare('SELECT id, engine_id, blade_count FROM components WHERE id = ?').get(componentId) as
+    | { id: number; engine_id: number; blade_count: number }
+    | undefined;
+  if (!componentRow || componentRow.engine_id !== engineId) {
+    res.status(400).json({ error: 'Selected component does not belong to the selected engine.' });
+    return;
+  }
+
+  const clampedBladeIndex = Math.max(1, Math.min(componentRow.blade_count, bladeIndex));
+  const indicationsCount = Array.isArray(diffAnalysis.indications) ? diffAnalysis.indications.length : 0;
+  const maxDeviationMm = Number(geometryDeviation.maxAbsDeviationMm ?? 0);
+  const countRow = db.prepare('SELECT COUNT(*) AS count FROM inspections').get() as { count: number };
+  const recordCode = `INS-4BRD-${1001 + countRow.count}`;
+  const now = new Date().toISOString();
+
+  const result = db
+    .prepare(
+      `
+      INSERT INTO inspections (
+        record_code, engine_id, component_id, serial_number, blade_index,
+        inspection_type, technician_name, reference_image_url, captured_image_url,
+        metadata_json, quality_metrics_json, diff_analysis_json, geometry_deviation_json,
+        indications_count, max_deviation_mm, status, review_notes, reviewed_by, reviewed_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', '', NULL, NULL, ?)
+      `
+    )
+    .run(
+      recordCode,
+      engineId,
+      componentId,
+      serialNumber,
+      clampedBladeIndex,
+      inspectionType,
+      `${req.authUser!.fullName} (${req.authUser!.badgeNumber})`,
+      referenceImageUrl,
+      capturedImageUrl,
+      JSON.stringify(metadata),
+      JSON.stringify(qualityMetrics),
+      JSON.stringify(diffAnalysis),
+      JSON.stringify(geometryDeviation),
+      indicationsCount,
+      maxDeviationMm,
+      now
+    );
+
+  const id = Number(result.lastInsertRowid);
+  // Update component status to reflect new findings or active inspection
+  const nextComponentStatus = indicationsCount > 0 ? 'indications_flagged' : 'in_progress';
+  db.prepare('UPDATE components SET status = ? WHERE id = ?').run(nextComponentStatus, componentId);
+
+  writeAuditLog(
+    req.authUser!.username,
+    'INSPECTION_RECORDED',
+    'inspection',
+    recordCode,
+    `Recorded ${inspectionType} for ${serialNumber} (Blade #${clampedBladeIndex}, ${indicationsCount} indications).`
+  );
+
+  const created = getAllInspections().find((i) => i.id === id);
+  res.status(201).json(created);
+});
+
+app.post('/api/inspections/:id/review', requireAuth(['inspector', 'admin']), (req: AuthedRequest, res) => {
+  const inspectionId = Number(req.params.id);
+  const status = String(req.body?.status ?? '') as InspectionStatus;
+  const reviewNotes = String(req.body?.reviewNotes ?? '').trim();
+
+  if (!Number.isInteger(inspectionId)) {
+    res.status(400).json({ error: 'Invalid inspection ID.' });
+    return;
+  }
+  if (!VALID_REVIEW_STATUSES.includes(status)) {
+    res.status(400).json({ error: 'Disposition must be approved, hold, or rejected.' });
+    return;
+  }
+  if (reviewNotes.length < 5) {
+    res.status(400).json({ error: 'Inspector review findings/rationale must be at least 5 characters.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT id, record_code, component_id FROM inspections WHERE id = ?').get(inspectionId) as
+    | { id: number; record_code: string; component_id: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Inspection record not found.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const reviewerLabel = `${req.authUser!.fullName} (${req.authUser!.badgeNumber})`;
+
+  db.prepare(
+    `
+    UPDATE inspections
+    SET status = ?, review_notes = ?, reviewed_by = ?, reviewed_at = ?
+    WHERE id = ?
+    `
+  ).run(status, reviewNotes, reviewerLabel, now, inspectionId);
+
+  // Recompute component status from its inspections
+  const unresolvedIndications = (
+    db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM inspections WHERE component_id = ? AND status IN ('pending_review', 'hold', 'rejected')"
+      )
+      .get(existing.component_id) as { count: number }
+  ).count;
+
+  db.prepare('UPDATE components SET status = ? WHERE id = ?').run(
+    unresolvedIndications > 0 ? 'indications_flagged' : 'inspected_nominal',
+    existing.component_id
+  );
+
+  writeAuditLog(
+    req.authUser!.username,
+    'INSPECTOR_REVIEW_SUBMITTED',
+    'inspection',
+    existing.record_code,
+    `Certified inspector disposition set to ${status.toUpperCase()}: ${reviewNotes}`
+  );
+
+  const updated = getAllInspections().find((i) => i.id === inspectionId);
+  res.json(updated);
+});
+
+// ---------- Reports Log ----------
+
+app.get('/api/reports', (_req, res) => {
+  const rows = db
+    .prepare(
+      `
+      SELECT r.id, r.report_code, r.inspection_id, r.generated_by, r.disposition_at_export, r.created_at,
+             i.record_code, i.serial_number, c.name AS component_name
+      FROM reports r
+      JOIN inspections i ON i.id = r.inspection_id
+      JOIN components c ON c.id = i.component_id
+      ORDER BY r.created_at DESC
+      `
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  res.json(
+    rows.map((r) => ({
+      id: Number(r.id),
+      reportCode: String(r.report_code),
+      inspectionId: Number(r.inspection_id),
+      recordCode: String(r.record_code),
+      componentName: String(r.component_name),
+      serialNumber: String(r.serial_number),
+      generatedBy: String(r.generated_by),
+      dispositionAtExport: String(r.disposition_at_export),
+      createdAt: String(r.created_at),
+    }))
+  );
+});
+
+app.post('/api/reports', requireAuth(['technician', 'inspector', 'admin']), (req: AuthedRequest, res) => {
+  const inspectionId = Number(req.body?.inspectionId);
+  const existing = db.prepare('SELECT id, record_code, status FROM inspections WHERE id = ?').get(inspectionId) as
+    | { id: number; record_code: string; status: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Inspection record not found.' });
+    return;
+  }
+
+  const count = (db.prepare('SELECT COUNT(*) AS count FROM reports').get() as { count: number }).count;
+  const reportCode = `RPT-4BRD-${String(count + 1).padStart(4, '0')}`;
+  const now = new Date().toISOString();
+  const actor = `${req.authUser!.fullName} (${req.authUser!.badgeNumber})`;
+
+  const result = db
+    .prepare(
+      'INSERT INTO reports (report_code, inspection_id, generated_by, disposition_at_export, created_at) VALUES (?, ?, ?, ?, ?)'
+    )
+    .run(reportCode, inspectionId, actor, existing.status, now);
+
+  writeAuditLog(req.authUser!.username, 'REPORT_GENERATED', 'report', reportCode, `Generated local PDF report for ${existing.record_code}.`);
+
+  res.status(201).json({
+    id: Number(result.lastInsertRowid),
+    reportCode,
+    inspectionId,
+    recordCode: existing.record_code,
+    generatedBy: actor,
+    dispositionAtExport: existing.status,
+    createdAt: now,
+  });
+});
+
+// ---------- Administration: Users & Audit Logs ----------
+
+app.get('/api/users', requireAuth(['admin']), (_req, res) => {
+  const rows = db
+    .prepare('SELECT id, username, full_name, role, badge_number, active, created_at FROM users ORDER BY id ASC')
+    .all() as Array<Record<string, unknown>>;
+  res.json(
+    rows.map((u) => ({
+      id: Number(u.id),
+      username: String(u.username),
+      fullName: String(u.full_name),
+      role: String(u.role) as UserRole,
+      badgeNumber: String(u.badge_number),
+      active: Boolean(u.active),
+      createdAt: String(u.created_at),
+    }))
+  );
+});
+
+app.post('/api/users', requireAuth(['admin']), (req: AuthedRequest, res) => {
+  const username = String(req.body?.username ?? '').trim().toLowerCase();
+  const fullName = String(req.body?.fullName ?? '').trim();
+  const role = String(req.body?.role ?? '') as UserRole;
+  const badgeNumber = String(req.body?.badgeNumber ?? '').trim();
+  const password = String(req.body?.password ?? '');
+
+  if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+    res.status(400).json({ error: 'Username must be 3-32 lowercase characters.' });
+    return;
+  }
+  if (!VALID_ROLES.includes(role)) {
+    res.status(400).json({ error: 'Role must be technician, inspector, or admin.' });
+    return;
+  }
+  if (fullName.length < 2 || badgeNumber.length < 2 || password.length < 8) {
+    res.status(400).json({ error: 'Full name, badge number, and password (min 8 chars) are required.' });
+    return;
+  }
+
+  const { hash, salt } = hashPassword(password);
+  const now = new Date().toISOString();
+
+  try {
+    const result = db
+      .prepare(
+        'INSERT INTO users (username, full_name, role, badge_number, password_hash, salt, active, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)'
+      )
+      .run(username, fullName, role, badgeNumber, hash, salt, now);
+    const id = Number(result.lastInsertRowid);
+    writeAuditLog(req.authUser!.username, 'USER_CREATED', 'user', String(id), `Created local ${role} account ${username} (${badgeNumber}).`);
+    res.status(201).json({ id, username, fullName, role, badgeNumber, active: true, createdAt: now });
+  } catch {
+    res.status(409).json({ error: 'Username already exists.' });
+  }
+});
+
+app.patch('/api/users/:id', requireAuth(['admin']), (req: AuthedRequest, res) => {
+  const targetId = Number(req.params.id);
+  const active = Boolean(req.body?.active);
+  if (!Number.isInteger(targetId)) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+  if (targetId === req.authUser!.id && !active) {
+    res.status(400).json({ error: 'Cannot deactivate your own active administrator account.' });
+    return;
+  }
+  db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, targetId);
+  if (!active) {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+  }
+  writeAuditLog(req.authUser!.username, 'USER_UPDATED', 'user', String(targetId), `Set user active=${active}.`);
+  res.json({ ok: true });
+});
+
+app.get('/api/audit-logs', requireAuth(['admin', 'inspector']), (_req, res) => {
+  const rows = db
+    .prepare('SELECT id, actor, action, entity_type, entity_id, details, created_at FROM audit_logs ORDER BY id DESC LIMIT 100')
+    .all() as Array<Record<string, unknown>>;
+  res.json(
+    rows.map((r) => ({
+      id: Number(r.id),
+      actor: String(r.actor),
+      action: String(r.action),
+      entityType: String(r.entity_type),
+      entityId: String(r.entity_id),
+      details: String(r.details),
+      createdAt: String(r.created_at),
+    }))
+  );
+});
+
+// ---------- Vite Dev / Production Static Serving ----------
+
+async function startServer(): Promise<void> {
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Aero-Engine QA Workstation listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

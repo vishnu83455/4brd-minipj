@@ -1,0 +1,616 @@
+import type {
+  DetectedIndication,
+  DifferenceAnalysisResult,
+  ImageQualityMetrics,
+} from '../types';
+
+export interface QualityThresholds {
+  minWidth: number;
+  minHeight: number;
+  minSharpnessVariance: number;
+  minBrightness: number;
+  maxBrightness: number;
+  minContrastStdDev: number;
+  maxGlarePercent: number;
+}
+
+export const DEFAULT_QUALITY_THRESHOLDS: QualityThresholds = {
+  minWidth: 320,
+  minHeight: 240,
+  minSharpnessVariance: 45,
+  minBrightness: 40,
+  maxBrightness: 215,
+  minContrastStdDev: 18,
+  maxGlarePercent: 8.5,
+};
+
+export interface DiffOptions {
+  diffThreshold?: number;
+  minRegionPixels?: number;
+  mmPerPixel?: number;
+}
+
+/**
+ * Converts RGBA pixel buffer to grayscale luminance array (0..255).
+ */
+export function rgbaToGrayscale(rgba: Uint8ClampedArray, width: number, height: number): Float32Array {
+  const total = width * height;
+  const gray = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const idx = i * 4;
+    gray[i] = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
+  }
+  return gray;
+}
+
+/**
+ * Computes discrete 4-neighbor Laplacian variance for focus/sharpness assessment.
+ * Equivalent to cv2.Laplacian(gray, cv2.CV_64F).var().
+ */
+export function computeLaplacianVariance(gray: Float32Array, width: number, height: number): number {
+  if (width < 3 || height < 3) return 0;
+  let sum = 0;
+  let sumSq = 0;
+  let count = 0;
+
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const idx = row + x;
+      const lap =
+        gray[idx - width] +
+        gray[idx + width] +
+        gray[idx - 1] +
+        gray[idx + 1] -
+        4 * gray[idx];
+      sum += lap;
+      sumSq += lap * lap;
+      count++;
+    }
+  }
+
+  if (count === 0) return 0;
+  const mean = sum / count;
+  return Math.max(0, sumSq / count - mean * mean);
+}
+
+/**
+ * Evaluates optical quality of an inspection image buffer.
+ */
+export function evaluateImageQuality(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  originalWidth: number = width,
+  originalHeight: number = height,
+  thresholds: QualityThresholds = DEFAULT_QUALITY_THRESHOLDS
+): ImageQualityMetrics {
+  const gray = rgbaToGrayscale(rgba, width, height);
+  const total = width * height;
+  let sum = 0;
+  let glareCount = 0;
+  let darkCount = 0;
+
+  for (let i = 0; i < total; i++) {
+    const val = gray[i];
+    sum += val;
+    if (val >= 248) glareCount++;
+    if (val <= 12) darkCount++;
+  }
+
+  const meanBrightness = total > 0 ? sum / total : 0;
+  let varianceSum = 0;
+  for (let i = 0; i < total; i++) {
+    const d = gray[i] - meanBrightness;
+    varianceSum += d * d;
+  }
+
+  const contrastStdDev = total > 0 ? Math.sqrt(varianceSum / total) : 0;
+  const sharpnessVariance = computeLaplacianVariance(gray, width, height);
+  const glarePercent = total > 0 ? (glareCount / total) * 100 : 0;
+  const underexposedPercent = total > 0 ? (darkCount / total) * 100 : 0;
+
+  const checks = {
+    resolutionOk: originalWidth >= thresholds.minWidth && originalHeight >= thresholds.minHeight,
+    sharpnessOk: sharpnessVariance >= thresholds.minSharpnessVariance,
+    brightnessOk: meanBrightness >= thresholds.minBrightness && meanBrightness <= thresholds.maxBrightness,
+    contrastOk: contrastStdDev >= thresholds.minContrastStdDev,
+    glareOk: glarePercent <= thresholds.maxGlarePercent,
+  };
+
+  const notes: string[] = [];
+  if (!checks.resolutionOk) {
+    notes.push(`Resolution ${originalWidth}×${originalHeight} is below minimum ${thresholds.minWidth}×${thresholds.minHeight}.`);
+  }
+  if (!checks.sharpnessOk) {
+    notes.push(`Focus sharpness (${sharpnessVariance.toFixed(1)}) is below threshold (${thresholds.minSharpnessVariance}); check camera focus.`);
+  }
+  if (!checks.brightnessOk) {
+    notes.push(`Mean illumination (${meanBrightness.toFixed(1)}) outside calibrated range (${thresholds.minBrightness}–${thresholds.maxBrightness}).`);
+  }
+  if (!checks.contrastOk) {
+    notes.push(`Surface contrast (${contrastStdDev.toFixed(1)}) is low; inspect bench lighting uniformity.`);
+  }
+  if (!checks.glareOk) {
+    notes.push(`Specular glare covers ${glarePercent.toFixed(1)}% of frame (limit ${thresholds.maxGlarePercent}%).`);
+  }
+
+  const failedCount = Object.values(checks).filter((ok) => !ok).length;
+  let overallStatus: 'pass' | 'warning' | 'fail' = 'pass';
+  if (!checks.resolutionOk || !checks.sharpnessOk || failedCount >= 2) {
+    overallStatus = 'fail';
+  } else if (failedCount === 1) {
+    overallStatus = 'warning';
+  } else {
+    notes.push('All optical quality checks passed within calibrated bench tolerances.');
+  }
+
+  return {
+    width: originalWidth,
+    height: originalHeight,
+    sharpnessVariance: Number(sharpnessVariance.toFixed(1)),
+    meanBrightness: Number(meanBrightness.toFixed(1)),
+    contrastStdDev: Number(contrastStdDev.toFixed(1)),
+    glarePercent: Number(glarePercent.toFixed(2)),
+    underexposedPercent: Number(underexposedPercent.toFixed(2)),
+    overallStatus,
+    checks,
+    notes,
+  };
+}
+
+function computeSobelMagnitude(gray: Float32Array, width: number, height: number): Float32Array {
+  const mag = new Float32Array(width * height);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const tl = gray[(y - 1) * width + (x - 1)];
+      const tc = gray[(y - 1) * width + x];
+      const tr = gray[(y - 1) * width + (x + 1)];
+      const ml = gray[y * width + (x - 1)];
+      const mr = gray[y * width + (x + 1)];
+      const bl = gray[(y + 1) * width + (x - 1)];
+      const bc = gray[(y + 1) * width + x];
+      const br = gray[(y + 1) * width + (x + 1)];
+      const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+      const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+      mag[y * width + x] = Math.min(255, Math.sqrt(gx * gx + gy * gy) * 0.25);
+    }
+  }
+  return mag;
+}
+
+/**
+ * Computes Structural Similarity Index (SSIM) over 8x8 blocks on grayscale buffers.
+ */
+export function computeBlockSSIM(
+  grayA: Float32Array,
+  grayB: Float32Array,
+  width: number,
+  height: number
+): number {
+  const blockSize = 8;
+  const c1 = (0.01 * 255) ** 2;
+  const c2 = (0.03 * 255) ** 2;
+  let ssimSum = 0;
+  let blocks = 0;
+
+  for (let by = 0; by + blockSize <= height; by += blockSize) {
+    for (let bx = 0; bx + blockSize <= width; bx += blockSize) {
+      let meanA = 0;
+      let meanB = 0;
+      const n = blockSize * blockSize;
+
+      for (let y = 0; y < blockSize; y++) {
+        const row = (by + y) * width + bx;
+        for (let x = 0; x < blockSize; x++) {
+          meanA += grayA[row + x];
+          meanB += grayB[row + x];
+        }
+      }
+      meanA /= n;
+      meanB /= n;
+
+      let varA = 0;
+      let varB = 0;
+      let cov = 0;
+      for (let y = 0; y < blockSize; y++) {
+        const row = (by + y) * width + bx;
+        for (let x = 0; x < blockSize; x++) {
+          const da = grayA[row + x] - meanA;
+          const db = grayB[row + x] - meanB;
+          varA += da * da;
+          varB += db * db;
+          cov += da * db;
+        }
+      }
+      varA /= n;
+      varB /= n;
+      cov /= n;
+
+      const num = (2 * meanA * meanB + c1) * (2 * cov + c2);
+      const den = (meanA * meanA + meanB * meanB + c1) * (varA + varB + c2);
+      ssimSum += den > 0 ? num / den : 1;
+      blocks++;
+    }
+  }
+
+  return blocks > 0 ? Math.max(0, Math.min(1, ssimSum / blocks)) : 1;
+}
+
+/**
+ * Maps a normalized intensity delta [0..1] to an industrial calibrated heatmap RGBA color.
+ * Low -> Deep Navy, Mid -> Technical Cyan, High -> Telemetry Amber, Peak -> Crimson.
+ */
+export function mapDeltaToHeatmapColor(norm: number): [number, number, number] {
+  const t = Math.max(0, Math.min(1, norm));
+  if (t < 0.25) {
+    const k = t / 0.25;
+    return [Math.round(8 + k * 6), Math.round(18 + k * 70), Math.round(36 + k * 105)];
+  }
+  if (t < 0.55) {
+    const k = (t - 0.25) / 0.3;
+    return [Math.round(14 + k * 231), Math.round(88 + k * 70), Math.round(141 - k * 130)];
+  }
+  const k = (t - 0.55) / 0.45;
+  return [Math.round(245 - k * 6), Math.round(158 - k * 90), Math.round(11 + k * 57)];
+}
+
+/**
+ * Finds best small integer translational shift (dx, dy) to align captured grayscale
+ * image onto reference grayscale image (minimizes L1 error on strided grid).
+ */
+function findBestTranslationalShift(
+  refGray: Float32Array,
+  capGray: Float32Array,
+  width: number,
+  height: number,
+  maxShift: number = 10
+): { dx: number; dy: number } {
+  let bestDx = 0;
+  let bestDy = 0;
+  let bestErr = Number.POSITIVE_INFINITY;
+  const stride = 3;
+  const margin = maxShift + 4;
+  if (width <= margin * 2 || height <= margin * 2) {
+    return { dx: 0, dy: 0 };
+  }
+
+  for (let dy = -maxShift; dy <= maxShift; dy += 2) {
+    for (let dx = -maxShift; dx <= maxShift; dx += 2) {
+      let err = 0;
+      let count = 0;
+      for (let y = margin; y < height - margin; y += stride) {
+        const refRow = y * width;
+        const capRow = (y + dy) * width + dx;
+        for (let x = margin; x < width - margin; x += stride) {
+          err += Math.abs(refGray[refRow + x] - capGray[capRow + x]);
+          count++;
+        }
+      }
+      const meanErr = count > 0 ? err / count : Number.POSITIVE_INFINITY;
+      if (meanErr < bestErr) {
+        bestErr = meanErr;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+  }
+
+  // Fine ±1 pixel refinement around coarse optimum
+  const coarseDx = bestDx;
+  const coarseDy = bestDy;
+  for (let dy = coarseDy - 1; dy <= coarseDy + 1; dy++) {
+    for (let dx = coarseDx - 1; dx <= coarseDx + 1; dx++) {
+      if (Math.abs(dx) > maxShift || Math.abs(dy) > maxShift) continue;
+      let err = 0;
+      let count = 0;
+      for (let y = margin; y < height - margin; y += stride) {
+        const refRow = y * width;
+        const capRow = (y + dy) * width + dx;
+        for (let x = margin; x < width - margin; x += stride) {
+          err += Math.abs(refGray[refRow + x] - capGray[capRow + x]);
+          count++;
+        }
+      }
+      const meanErr = count > 0 ? err / count : Number.POSITIVE_INFINITY;
+      if (meanErr < bestErr) {
+        bestErr = meanErr;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+  }
+
+  return { dx: bestDx, dy: bestDy };
+}
+
+/**
+ * Compares reference and captured RGBA buffers of equal dimensions.
+ * Performs translational alignment, illumination compensation, SSIM, Sobel gradient
+ * comparison, heatmap generation, and connected-component bounding-box localization.
+ */
+export function compareImageBuffers(
+  refRgba: Uint8ClampedArray,
+  capRgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  options: DiffOptions = {}
+): {
+  analysis: DifferenceAnalysisResult;
+  heatmapRgba: Uint8ClampedArray;
+} {
+  const diffThreshold = options.diffThreshold ?? 44;
+  const minRegionPixels = options.minRegionPixels ?? 36;
+  const mmPerPixel = options.mmPerPixel ?? 0.14;
+
+  const refGray = rgbaToGrayscale(refRgba, width, height);
+  const rawCapGray = rgbaToGrayscale(capRgba, width, height);
+  const total = width * height;
+
+  // Step 1: Translational fixture registration alignment
+  const { dx: shiftX, dy: shiftY } = findBestTranslationalShift(refGray, rawCapGray, width, height, 10);
+
+  const safeMinX = Math.max(2, -shiftX + 2);
+  const safeMaxX = Math.min(width - 2, width - shiftX - 2);
+  const safeMinY = Math.max(2, -shiftY + 2);
+  const safeMaxY = Math.min(height - 2, height - shiftY - 2);
+
+  // Compute global mean illumination offset on strictly overlapping interior
+  let sumRef = 0;
+  let sumCap = 0;
+  let overlapCount = 0;
+  for (let y = safeMinY; y < safeMaxY; y++) {
+    for (let x = safeMinX; x < safeMaxX; x++) {
+      const refIdx = y * width + x;
+      const sx = x + shiftX;
+      const sy = y + shiftY;
+      sumRef += refGray[refIdx];
+      sumCap += rawCapGray[sy * width + sx];
+      overlapCount++;
+    }
+  }
+  const meanOffset = overlapCount > 0 ? (sumCap - sumRef) / overlapCount : 0;
+  const clampedOffset = Math.max(-36, Math.min(36, meanOffset));
+
+  const adjustedCapGray = new Float32Array(total);
+  const alignedCapRgba = new Uint8ClampedArray(total * 4);
+  for (let y = 0; y < height; y++) {
+    const sy = Math.max(0, Math.min(height - 1, y + shiftY));
+    for (let x = 0; x < width; x++) {
+      const sx = Math.max(0, Math.min(width - 1, x + shiftX));
+      const dst = y * width + x;
+      const src = sy * width + sx;
+      adjustedCapGray[dst] = Math.max(0, Math.min(255, rawCapGray[src] - clampedOffset));
+      alignedCapRgba[dst * 4] = capRgba[src * 4];
+      alignedCapRgba[dst * 4 + 1] = capRgba[src * 4 + 1];
+      alignedCapRgba[dst * 4 + 2] = capRgba[src * 4 + 2];
+      alignedCapRgba[dst * 4 + 3] = 255;
+    }
+  }
+
+  const ssimScore = computeBlockSSIM(refGray, adjustedCapGray, width, height);
+  const refEdges = computeSobelMagnitude(refGray, width, height);
+  const capEdges = computeSobelMagnitude(adjustedCapGray, width, height);
+
+  // Step 2: Compute pixel delta with local 3x3 minimum-match tolerance to suppress 1-2px silhouette jitter
+  const rawDeltaMap = new Float32Array(total);
+  let diffSum = 0;
+  let maxAbsDiff = 0;
+  let edgeDiffSum = 0;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const idx = i * 4;
+      const edgeDiff = Math.abs(refEdges[i] - capEdges[i]);
+      edgeDiffSum += edgeDiff;
+
+      let minLumaDiff = Math.abs(refGray[i] - adjustedCapGray[i]);
+      if (y > 0 && y < height - 1 && x > 0 && x < width - 1) {
+        const refVal = refGray[i];
+        for (let ny = -1; ny <= 1; ny++) {
+          const row = (y + ny) * width + x;
+          for (let nx = -1; nx <= 1; nx++) {
+            const d = Math.abs(refVal - adjustedCapGray[row + nx]);
+            if (d < minLumaDiff) minLumaDiff = d;
+          }
+        }
+      }
+
+      const dr = Math.abs(refRgba[idx] - alignedCapRgba[idx]);
+      const dg = Math.abs(refRgba[idx + 1] - alignedCapRgba[idx + 1]);
+      const db = Math.abs(refRgba[idx + 2] - alignedCapRgba[idx + 2]);
+      const chromaDiff = (dr + dg + db) / 3;
+      const combinedDelta = Math.min(255, minLumaDiff * 0.72 + chromaDiff * 0.16 + edgeDiff * 0.18);
+
+      rawDeltaMap[i] = combinedDelta;
+      diffSum += combinedDelta;
+      if (combinedDelta > maxAbsDiff) maxAbsDiff = combinedDelta;
+    }
+  }
+
+  // Step 3: 3x3 box-smooth delta map for coherent defect regions & calibrated heatmap
+  const deltaMap = new Float32Array(total);
+  const mask = new Uint8Array(total);
+  const heatmapRgba = new Uint8ClampedArray(total * 4);
+  let changedPixels = 0;
+  const borderPad = Math.min(10, Math.floor(Math.min(width, height) * 0.08));
+  const maskMinX = Math.max(borderPad, safeMinX);
+  const maskMaxX = Math.min(width - borderPad, safeMaxX);
+  const maskMinY = Math.max(borderPad, safeMinY);
+  const maskMaxY = Math.min(height - borderPad, safeMaxY);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      let val = rawDeltaMap[i];
+      if (y > 0 && y < height - 1 && x > 0 && x < width - 1) {
+        val =
+          (rawDeltaMap[i - width - 1] +
+            rawDeltaMap[i - width] +
+            rawDeltaMap[i - width + 1] +
+            rawDeltaMap[i - 1] +
+            rawDeltaMap[i] * 2 +
+            rawDeltaMap[i + 1] +
+            rawDeltaMap[i + width - 1] +
+            rawDeltaMap[i + width] +
+            rawDeltaMap[i + width + 1]) /
+          10;
+      }
+      deltaMap[i] = val;
+
+      const insideSafeZone =
+        x >= maskMinX && x < maskMaxX && y >= maskMinY && y < maskMaxY;
+      if (insideSafeZone && val >= diffThreshold) {
+        mask[i] = 1;
+        changedPixels++;
+      }
+
+      const idx = i * 4;
+      const [hr, hg, hb] = mapDeltaToHeatmapColor(val / 130);
+      heatmapRgba[idx] = hr;
+      heatmapRgba[idx + 1] = hg;
+      heatmapRgba[idx + 2] = hb;
+      heatmapRgba[idx + 3] = 255;
+    }
+  }
+
+  // Step 4: Connected-component extraction (4-neighbor prevents diagonal halo chaining)
+  const visited = new Uint8Array(total);
+  const rawRegions: Array<{
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    pixelCount: number;
+    peakDelta: number;
+    deltaSum: number;
+    edgeSum: number;
+  }> = [];
+
+  const queue = new Int32Array(total);
+
+  for (let y = borderPad; y < height - borderPad; y++) {
+    for (let x = borderPad; x < width - borderPad; x++) {
+      const startIdx = y * width + x;
+      if (!mask[startIdx] || visited[startIdx]) continue;
+
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = startIdx;
+      visited[startIdx] = 1;
+
+      let minX = x;
+      let maxX = x;
+      let minY = y;
+      let maxY = y;
+      let pixelCount = 0;
+      let peakDelta = 0;
+      let regionDeltaSum = 0;
+      let regionEdgeSum = 0;
+
+      while (head < tail) {
+        const curr = queue[head++];
+        const cx = curr % width;
+        const cy = (curr - cx) / width;
+
+        pixelCount++;
+        const d = deltaMap[curr];
+        regionDeltaSum += d;
+        regionEdgeSum += Math.abs(refEdges[curr] - capEdges[curr]);
+        if (d > peakDelta) peakDelta = d;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+
+        const neighbors = [
+          cx > borderPad ? curr - 1 : -1,
+          cx < width - borderPad - 1 ? curr + 1 : -1,
+          cy > borderPad ? curr - width : -1,
+          cy < height - borderPad - 1 ? curr + width : -1,
+        ];
+        for (let k = 0; k < 4; k++) {
+          const nIdx = neighbors[k];
+          if (nIdx >= 0 && mask[nIdx] && !visited[nIdx]) {
+            visited[nIdx] = 1;
+            queue[tail++] = nIdx;
+          }
+        }
+      }
+
+      if (pixelCount >= minRegionPixels) {
+        rawRegions.push({
+          minX,
+          minY,
+          maxX,
+          maxY,
+          pixelCount,
+          peakDelta,
+          deltaSum: regionDeltaSum,
+          edgeSum: regionEdgeSum,
+        });
+      }
+    }
+  }
+
+  // Sort by severity/impact and cap to top 6 distinct indications
+  rawRegions.sort((a, b) => b.pixelCount * b.peakDelta - a.pixelCount * a.peakDelta);
+
+  const indications: DetectedIndication[] = rawRegions.slice(0, 6).map((reg, index) => {
+    const meanDelta = reg.deltaSum / reg.pixelCount;
+    const meanEdgeDelta = reg.edgeSum / reg.pixelCount;
+    const estimatedAreaMm2 = Number((reg.pixelCount * mmPerPixel * mmPerPixel).toFixed(2));
+    const aspect = (reg.maxX - reg.minX + 1) / Math.max(1, reg.maxY - reg.minY + 1);
+
+    let severity: 'minor' | 'moderate' | 'critical' = 'minor';
+    if (reg.peakDelta >= 95 || estimatedAreaMm2 >= 10) {
+      severity = 'critical';
+    } else if (reg.peakDelta >= 62 || estimatedAreaMm2 >= 3.5) {
+      severity = 'moderate';
+    }
+
+    let morphology = 'Surface Discoloration / Thermal Oxidation';
+    if (meanEdgeDelta > 18 && reg.peakDelta > 75) {
+      morphology = 'Edge Geometry Deviation / Nick';
+    } else if (aspect > 3.2 || aspect < 0.3) {
+      morphology = 'Linear Surface Scratch / Crack Indication';
+    } else if (reg.pixelCount < 140 && reg.peakDelta > 75) {
+      morphology = 'Localized Coating Spall / Pit';
+    }
+
+    // Map coordinates back onto captured frame space
+    const boxX = Math.max(0, Math.min(width - 1, reg.minX + shiftX));
+    const boxY = Math.max(0, Math.min(height - 1, reg.minY + shiftY));
+
+    return {
+      id: `IND-${String(index + 1).padStart(2, '0')}`,
+      bbox: {
+        x: Number((boxX / width).toFixed(4)),
+        y: Number((boxY / height).toFixed(4)),
+        width: Number(((reg.maxX - reg.minX + 1) / width).toFixed(4)),
+        height: Number(((reg.maxY - reg.minY + 1) / height).toFixed(4)),
+      },
+      pixelCount: reg.pixelCount,
+      estimatedAreaMm2,
+      peakDelta: Number(reg.peakDelta.toFixed(1)),
+      meanDelta: Number(meanDelta.toFixed(1)),
+      severity,
+      morphology,
+    };
+  });
+
+  const analysis: DifferenceAnalysisResult = {
+    ssimScore: Number(ssimScore.toFixed(4)),
+    meanAbsDiff: Number((total > 0 ? diffSum / total : 0).toFixed(2)),
+    maxAbsDiff: Number(maxAbsDiff.toFixed(1)),
+    changedPixelPercent: Number((total > 0 ? (changedPixels / total) * 100 : 0).toFixed(2)),
+    edgeDiffScore: Number((total > 0 ? edgeDiffSum / (total * 255) : 0).toFixed(4)),
+    thresholdUsed: diffThreshold,
+    indications,
+    analyzedWidth: width,
+    analyzedHeight: height,
+  };
+
+  return { analysis, heatmapRgba };
+}

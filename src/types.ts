@@ -1,0 +1,227 @@
+export type UserRole = 'technician' | 'inspector' | 'admin';
+
+export type WorkspaceId =
+  | 'overview'
+  | 'engine-explorer'
+  | 'inspection-studio'
+  | 'test-workspace'
+  | 'difference-explorer'
+  | 'coverage-map'
+  | 'evidence-explorer'
+  | 'inspector-review'
+  | 'reports'
+  | 'administration';
+
+export type EngineSectionId =
+  | 'fan'
+  | 'lpc'
+  | 'hpc'
+  | 'combustor'
+  | 'hpt'
+  | 'lpt'
+  | 'exhaust';
+
+export type InspectionStatus = 'pending_review' | 'approved' | 'hold' | 'rejected';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  fullName: string;
+  role: UserRole;
+  badgeNumber: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface EngineRecord {
+  id: number;
+  serialNumber: string;
+  modelCode: string;
+  engineFamily: string;
+  status: string;
+  bayLocation: string;
+  totalHours: number;
+  totalCycles: number;
+  notes: string;
+  createdAt: string;
+  componentCount?: number;
+  inspectionCount?: number;
+}
+
+export interface ComponentRecord {
+  id: number;
+  engineId: number;
+  engineSerial?: string;
+  componentCode: string;
+  name: string;
+  section: EngineSectionId;
+  partNumber: string;
+  bladeCount: number;
+  inspectionIntervalHrs: number;
+  materialSpec: string;
+  referenceImageUrl: string;
+  status: string;
+  createdAt: string;
+  inspectedCount?: number;
+  indicationCount?: number;
+  lastInspectedAt?: string | null;
+}
+
+export interface ImageQualityMetrics {
+  width: number;
+  height: number;
+  sharpnessVariance: number;
+  meanBrightness: number;
+  contrastStdDev: number;
+  glarePercent: number;
+  underexposedPercent: number;
+  overallStatus: 'pass' | 'warning' | 'fail';
+  checks: {
+    resolutionOk: boolean;
+    sharpnessOk: boolean;
+    brightnessOk: boolean;
+    contrastOk: boolean;
+    glareOk: boolean;
+  };
+  notes: string[];
+}
+
+export interface DetectedIndication {
+  id: string;
+  bbox: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  pixelCount: number;
+  estimatedAreaMm2: number;
+  peakDelta: number;
+  meanDelta: number;
+  severity: 'minor' | 'moderate' | 'critical';
+  morphology: string;
+}
+
+export interface DifferenceAnalysisResult {
+  ssimScore: number;
+  meanAbsDiff: number;
+  maxAbsDiff: number;
+  changedPixelPercent: number;
+  edgeDiffScore: number;
+  thresholdUsed: number;
+  indications: DetectedIndication[];
+  analyzedWidth: number;
+  analyzedHeight: number;
+}
+
+export interface GeometryDeviationSummary {
+  pointCount: number;
+  toleranceMm: number;
+  rmsDeviationMm: number;
+  maxPositiveMm: number;
+  maxNegativeMm: number;
+  maxAbsDeviationMm: number;
+  outOfTolerancePercent: number;
+  profileNote: string;
+  defectProfile: 'nominal' | 'leading_edge_nick' | 'tip_curl' | 'thermal_warp';
+}
+
+export interface InspectionMetadata {
+  shift: string;
+  lightingCondition: string;
+  captureSource: 'webcam' | 'upload' | 'calibration_sample';
+  magnification: string;
+  cameraStationId: string;
+  workOrderRef: string;
+  technicianNotes: string;
+}
+
+export interface InspectionRecord {
+  id: number;
+  recordCode: string;
+  engineId: number;
+  engineSerial: string;
+  engineModel: string;
+  componentId: number;
+  componentCode: string;
+  componentName: string;
+  componentSection: EngineSectionId;
+  serialNumber: string;
+  bladeIndex: number;
+  inspectionType: string;
+  technicianName: string;
+  referenceImageUrl: string;
+  capturedImageUrl: string;
+  metadata: InspectionMetadata;
+  qualityMetrics: ImageQualityMetrics;
+  diffAnalysis: DifferenceAnalysisResult;
+  geometryDeviation: GeometryDeviationSummary;
+  indicationsCount: number;
+  maxDeviationMm: number;
+  status: InspectionStatus;
+  reviewNotes: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface ReportLogRecord {
+  id: number;
+  reportCode: string;
+  inspectionId: number;
+  recordCode: string;
+  componentName: string;
+  serialNumber: string;
+  generatedBy: string;
+  dispositionAtExport: string;
+  createdAt: string;
+}
+
+export interface AuditLogRecord {
+  id: number;
+  actor: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  details: string;
+  createdAt: string;
+}
+
+export interface DashboardPayload {
+  counts: {
+    registeredEngines: number;
+    registeredComponents: number;
+    totalInspections: number;
+    pendingReviews: number;
+    indicationsRequiringReview: number;
+  };
+  systemStatus: {
+    serverStatus: 'online';
+    databaseConnected: boolean;
+    databasePath: string;
+    offlineMode: boolean;
+    localUploadsCount: number;
+    serverTimestamp: string;
+  };
+  componentStatus: Array<{
+    componentId: number;
+    componentCode: string;
+    name: string;
+    section: EngineSectionId;
+    engineSerial: string;
+    bladeCount: number;
+    inspectedBlades: number;
+    totalRecords: number;
+    pendingRecords: number;
+    indicationsCount: number;
+    status: string;
+    lastInspectedAt: string | null;
+  }>;
+  inspectionHistory: Array<{
+    date: string;
+    total: number;
+    withIndications: number;
+    approved: number;
+  }>;
+  recentActivity: InspectionRecord[];
+}
