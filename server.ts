@@ -661,6 +661,21 @@ app.patch('/api/components/:id/reference', requireAuth(['admin']), (req: AuthedR
   })();
   res.json({id,referenceImageUrl:url});
 });
+app.patch('/api/components/:id/blade-count', requireAuth(['admin']), (req: AuthedRequest,res)=>{
+  const id=Number(req.params.id);
+  const count=req.body?.bladeCount;
+  const reason=String(req.body?.reason ?? '').trim();
+  if(!Number.isSafeInteger(id)||id<=0||typeof count!=='number'||!Number.isSafeInteger(count)||count<1||count>240||reason.length<5||reason.length>2000){res.status(400).json({error:'Blade count must be a whole number from 1 to 240, with a correction reason.'});return;}
+  const old=db.prepare('SELECT blade_count,lifecycle_status FROM components WHERE id=?').get(id) as {blade_count:number;lifecycle_status:string}|undefined;
+  if(!old){res.status(404).json({error:'Component not found.'});return;}
+  if(old.blade_count===count){res.json({id,bladeCount:count});return;}
+  if(old.lifecycle_status==='retired'||db.prepare('SELECT id FROM inspections WHERE component_id=? LIMIT 1').get(id)||db.prepare('SELECT id FROM maintenance_orders WHERE component_id=? LIMIT 1').get(id)){res.status(409).json({error:'Blade count corrections require an active component without inspection or maintenance history.'});return;}
+  db.transaction(()=>{
+    db.prepare('UPDATE components SET blade_count=? WHERE id=?').run(count,id);
+    writeAuditLog(req.authUser!.username,'COMPONENT_BLADE_COUNT_CORRECTED','component',String(id),JSON.stringify({before:old.blade_count,after:count,reason}));
+  })();
+  res.json({id,bladeCount:count});
+});
 // ---------- Maintenance work orders ----------
 app.get('/api/components/:id/maintenance', requireAuth(['technician','inspector','admin']), (req, res) => {
   const id = Number(req.params.id);
