@@ -131,6 +131,10 @@ export function initializeDatabase(): void {
     );
   `);
 
+  const columns = db.prepare('PRAGMA table_info(components)').all() as {name:string}[];
+  if (!columns.some(c=>c.name==='lifecycle_status')) {
+    db.exec("ALTER TABLE components ADD COLUMN lifecycle_status TEXT NOT NULL DEFAULT 'active' CHECK(lifecycle_status IN ('active','retired'))");
+  }
   seedInitialDataIfEmpty();
 }
 
