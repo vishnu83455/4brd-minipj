@@ -95,6 +95,21 @@ export function initializeDatabase(): void {
       FOREIGN KEY (component_id) REFERENCES components(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS maintenance_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      component_id INTEGER NOT NULL REFERENCES components(id) ON DELETE RESTRICT,
+      work_order TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL CHECK(kind IN ('inspection','repair','replacement','service')),
+      description TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled','completed','cancelled')),
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      closed_by TEXT,
+      closed_at TEXT,
+      closure_notes TEXT
+    );
+    CREATE INDEX IF NOT EXISTS maintenance_component_idx ON maintenance_orders(component_id);
     CREATE TABLE IF NOT EXISTS reports (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       report_code TEXT NOT NULL UNIQUE,
