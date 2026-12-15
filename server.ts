@@ -586,6 +586,46 @@ app.post('/api/components', requireAuth(['admin', 'inspector']), (req: AuthedReq
   }
 });
 
+// ---------- Maintenance work orders ----------
+app.get('/api/components/:id/maintenance', requireAuth(['technician','inspector','admin']), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) { res.status(400).json({error:'Invalid component ID.'}); return; }
+  res.json(db.prepare('SELECT * FROM maintenance_orders WHERE component_id = ? ORDER BY created_at DESC, id DESC').all(id));
+});
+app.post('/api/components/:id/maintenance', requireAuth(['inspector','admin']), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const workOrder = String(req.body?.workOrder ?? '').trim().toUpperCase();
+  const kind = String(req.body?.kind ?? '');
+  const description = String(req.body?.description ?? '').trim();
+  const dueDate = String(req.body?.dueDate ?? '');
+  const parsed = new Date(dueDate + 'T00:00:00Z');
+  if (!Number.isSafeInteger(id) || id <= 0 || !workOrder || workOrder.length > 80 || !['inspection','repair','replacement','service'].includes(kind) || description.length < 5 || description.length > 2000 || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10) !== dueDate) {
+    res.status(400).json({error:'Valid component, work order, activity, description and due date required.'}); return;
+  }
+  if (!db.prepare('SELECT id FROM components WHERE id = ?').get(id)) { res.status(404).json({error:'Component not found.'}); return; }
+  try {
+    const orderId = db.transaction(() => {
+      const result = db.prepare('INSERT INTO maintenance_orders(component_id,work_order,kind,description,due_date,created_by,created_at) VALUES(?,?,?,?,?,?,?)').run(id,workOrder,kind,description,dueDate,req.authUser!.username,new Date().toISOString());
+      writeAuditLog(req.authUser!.username,'MAINTENANCE_SCHEDULED','maintenance',String(result.lastInsertRowid),workOrder);
+      return Number(result.lastInsertRowid);
+    })();
+    res.status(201).json({id:orderId});
+  } catch (err) { res.status(409).json({error:'Unable to create work order; check for duplicate reference.'}); }
+});
+app.patch('/api/maintenance/:id', requireAuth(['inspector','admin']), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const status = String(req.body?.status ?? '');
+  const notes = String(req.body?.notes ?? '').trim();
+  if (!Number.isSafeInteger(id) || id <= 0 || !['completed','cancelled'].includes(status) || notes.length < 5 || notes.length > 2000) { res.status(400).json({error:'Valid disposition and closure notes required.'}); return; }
+  const changed = db.transaction(() => {
+    const result = db.prepare("UPDATE maintenance_orders SET status=?, closure_notes=?, closed_by=?, closed_at=? WHERE id=? AND status='scheduled'").run(status,notes,req.authUser!.username,new Date().toISOString(),id);
+    if (result.changes) writeAuditLog(req.authUser!.username,'MAINTENANCE_'+status.toUpperCase(),'maintenance',String(id),notes);
+    return result.changes;
+  })();
+  if (!changed) { res.status(409).json({error:'Work order missing or already closed.'}); return; }
+  res.json({id,status});
+});
+
 // ---------- Local Evidence Image Uploads ----------
 
 app.post('/api/uploads', requireAuth(['technician', 'inspector', 'admin']), (req: AuthedRequest, res) => {
