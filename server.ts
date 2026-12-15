@@ -698,6 +698,31 @@ app.post('/api/components/:id/transfers', requireAuth(['admin']), (req:AuthedReq
   })();
   res.json({id,engineId:destination});
 });
+app.get('/api/components/:id/blades', requireAuth(['admin','inspector','technician']), (req,res)=>{
+  const id=Number(req.params.id);
+  if(!Number.isSafeInteger(id)||id<=0){res.status(400).json({error:'Invalid component ID.'});return;}
+  res.json(db.prepare('SELECT * FROM blade_registry WHERE component_id=? ORDER BY blade_index,id DESC').all(id));
+});
+app.post('/api/components/:id/blades', requireAuth(['admin']), (req:AuthedRequest,res)=>{
+  const id=Number(req.params.id);
+  const slot=req.body?.bladeIndex;
+  const serial=String(req.body?.serialNumber??'').trim().toUpperCase();
+  const reason=String(req.body?.reason??'').trim();
+  if(!Number.isSafeInteger(id)||id<=0||typeof slot!=='number'||!Number.isSafeInteger(slot)||slot<1||serial.length<3||serial.length>250||reason.length<5||reason.length>2000){res.status(400).json({error:'Valid blade position, serial and reason required.'});return;}
+  const component=db.prepare('SELECT blade_count,lifecycle_status FROM components WHERE id=?').get(id) as {blade_count:number;lifecycle_status:string}|undefined;
+  if(!component){res.status(404).json({error:'Component not found.'});return;}
+  if(component.lifecycle_status==='retired'||slot>component.blade_count){res.status(409).json({error:'Component retired or blade position outside assembly.'});return;}
+  if(db.prepare('SELECT id FROM inspections WHERE component_id=? AND blade_index=? LIMIT 1').get(id,slot)){res.status(409).json({error:'Existing inspection history requires verified blade identity reconciliation.'});return;}
+  try{
+    const bladeId=db.transaction(()=>{
+      const result=db.prepare('INSERT INTO blade_registry(component_id,blade_index,serial_number,installed_at,installed_by,installation_reason) VALUES(?,?,?,?,?,?)').run(id,slot,serial,new Date().toISOString(),req.authUser!.username,reason);
+      const bladeId=Number(result.lastInsertRowid);
+      writeAuditLog(req.authUser!.username,'BLADE_REGISTERED','blade',String(bladeId),JSON.stringify({componentId:id,bladeIndex:slot,serialNumber:serial,reason}));
+      return bladeId;
+    })();
+    res.status(201).json({id:bladeId});
+  }catch{res.status(409).json({error:'Blade registration failed; serial or active slot may already exist.'});}
+});
 // ---------- Maintenance work orders ----------
 app.get('/api/components/:id/maintenance', requireAuth(['technician','inspector','admin']), (req, res) => {
   const id = Number(req.params.id);
