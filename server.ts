@@ -1005,19 +1005,20 @@ app.post('/api/inspections/:id/review', requireAuth(['inspector', 'admin']), (re
     `
   ).run(status, reviewNotes, reviewerLabel, now, inspectionId);
 
-  // Recompute component status from its inspections
-  const unresolvedIndications = (
-    db
-      .prepare(
-        "SELECT COUNT(*) AS count FROM inspections WHERE component_id = ? AND status IN ('pending_review', 'hold', 'rejected')"
-      )
-      .get(existing.component_id) as { count: number }
-  ).count;
-
-  db.prepare('UPDATE components SET status = ? WHERE id = ?').run(
-    unresolvedIndications > 0 ? 'indications_flagged' : 'inspected_nominal',
-    existing.component_id
-  );
+  // Historical dispositions remain auditable but cannot confer current coverage.
+  const coverage=db.prepare(`
+    SELECT c.blade_count,
+      COUNT(DISTINCT i.blade_index) AS inspected,
+      COUNT(DISTINCT CASE WHEN i.status='approved' THEN i.blade_index END) AS approved,
+      SUM(CASE WHEN i.status IN ('pending_review','hold','rejected') THEN 1 ELSE 0 END) AS unresolved
+    FROM components c LEFT JOIN inspections i ON i.component_id=c.id AND i.engine_id=c.engine_id
+      AND i.blade_index BETWEEN 1 AND c.blade_count
+      AND ((i.blade_id IS NULL AND NOT EXISTS (SELECT 1 FROM blade_registry b WHERE b.component_id=c.id AND b.blade_index=i.blade_index AND b.removed_at IS NULL))
+        OR EXISTS (SELECT 1 FROM blade_registry b WHERE b.id=i.blade_id AND b.component_id=c.id AND b.blade_index=i.blade_index AND b.removed_at IS NULL))
+    WHERE c.id=? GROUP BY c.id
+  `).get(existing.component_id) as {blade_count:number;inspected:number;approved:number;unresolved:number};
+  const nextStatus=coverage.unresolved>0?'indications_flagged':coverage.approved===coverage.blade_count?'inspected_nominal':coverage.inspected>0?'in_progress':'awaiting_inspection';
+  db.prepare('UPDATE components SET status=? WHERE id=?').run(nextStatus,existing.component_id);
 
   writeAuditLog(
     req.authUser!.username,
