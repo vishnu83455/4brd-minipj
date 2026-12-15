@@ -59,6 +59,7 @@ function mapInspectionRow(row: Record<string, unknown>): InspectionRecord {
     componentSection: String(row.component_section ?? 'hpt') as EngineSectionId,
     serialNumber: String(row.serial_number),
     bladeIndex: Number(row.blade_index),
+    bladeId: row.blade_id == null ? null : Number(row.blade_id),
     inspectionType: String(row.inspection_type),
     technicianName: String(row.technician_name),
     referenceImageUrl: String(row.reference_image_url),
@@ -498,6 +499,8 @@ app.get('/api/components', (req, res) => {
   const rows = (engineIdParam ? db.prepare(sql).all(engineIdParam) : db.prepare(sql).all()) as Array<Record<string, unknown>>;
 
   const components: ComponentRecord[] = rows.map((r) => ({
+    lifecycleStatus: r.lifecycle_status === 'retired' ? 'retired' : 'active',
+    activeBladeIds: Object.fromEntries((db.prepare('SELECT blade_index,id FROM blade_registry WHERE component_id=? AND removed_at IS NULL').all(r.id) as {blade_index:number;id:number}[]).map(b=>[b.blade_index,b.id])),
     id: Number(r.id),
     engineId: Number(r.engine_id),
     engineSerial: String(r.engine_serial),
