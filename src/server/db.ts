@@ -135,6 +135,19 @@ export function initializeDatabase(): void {
   if (!columns.some(c=>c.name==='lifecycle_status')) {
     db.exec("ALTER TABLE components ADD COLUMN lifecycle_status TEXT NOT NULL DEFAULT 'active' CHECK(lifecycle_status IN ('active','retired'))");
   }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS component_transfers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      component_id INTEGER NOT NULL REFERENCES components(id) ON DELETE RESTRICT,
+      source_engine_id INTEGER NOT NULL REFERENCES engines(id) ON DELETE RESTRICT,
+      destination_engine_id INTEGER NOT NULL REFERENCES engines(id) ON DELETE RESTRICT,
+      reason TEXT NOT NULL,
+      transferred_by TEXT NOT NULL,
+      transferred_at TEXT NOT NULL,
+      CHECK(source_engine_id <> destination_engine_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_component_transfers_component ON component_transfers(component_id, id);
+  `);
   seedInitialDataIfEmpty();
 }
 
