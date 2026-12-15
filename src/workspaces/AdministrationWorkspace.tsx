@@ -486,6 +486,7 @@ export function AdministrationWorkspace({
         </section>
       </div>
 
+      {authToken && (authUser?.role==='admin'||authUser?.role==='inspector') && <AuditIntegrityPanel key={authToken} token={authToken}/>}
       {/* Local User & Role Management + Audit Trail */}
       {isAdmin && (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -851,5 +852,28 @@ function BladeRegistryControl({component,token}:{component:ComponentRecord;token
       <p>{b.installed_at} · {b.installed_by} · {b.installation_reason}</p>
       {b.removed_at&&<p>Removed: {b.removed_at} · {b.removed_by} · {b.removal_reason}</p>}
     </div>)}
+  </section>;
+}
+
+function AuditIntegrityPanel({token}:{token:string}){
+  const [result,setResult]=useState<{valid:boolean;checked:number;legacy:number;failedId:number|null}|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  async function verify(){
+    setBusy(true);setError('');setResult(null);
+    try{setResult(await apiRequest<{valid:boolean;checked:number;legacy:number;failedId:number|null}>('/api/audit-logs/integrity',{token}));}
+    catch(e){setError(e instanceof Error?e.message:'Verification failed.');}
+    finally{setBusy(false);}
+  }
+  return <section className="border border-[#223047] bg-[#0b1220] p-4 space-y-3">
+    <h2 className="font-semibold">Audit integrity verification</h2>
+    <p className="text-xs text-slate-400">Checks the local SHA-256 chain. Legacy records are not verified; a valid chain does not prove completeness or prevent privileged rewriting.</p>
+    <button type="button" disabled={busy} onClick={verify} className="border border-sky-500 px-3 py-2 text-sm">{busy?'Verifying...':'Verify Audit Integrity'}</button>
+    {error&&<p role="alert" className="text-red-400">{error}</p>}
+    {result&&<div role="status" className="space-y-1">
+      <p className={result.valid&&result.checked>0?'text-emerald-400':'text-amber-400'}>{!result.valid?'Integrity mismatch detected':result.checked===0?'No chained records to verify':'Checked chain is consistent'}</p>
+      <p>Verified records: {result.checked}</p><p>Unverified legacy records: {result.legacy}</p>
+      {result.failedId!==null&&<p>First inconsistent audit ID: {result.failedId}</p>}
+    </div>}
   </section>;
 }
