@@ -410,6 +410,9 @@ export function InspectionStudioWorkspace({
               onChange={(e) => setReferenceImageUrl(e.target.value)}
               className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
             >
+              {selectedComponent && !REFERENCE_IMAGE_LIBRARY.some(ref => ref.imageUrl === selectedComponent.referenceImageUrl) && (
+                <option value={selectedComponent.referenceImageUrl}>Registered component reference (local upload)</option>
+              )}
               {REFERENCE_IMAGE_LIBRARY.map((ref) => (
                 <option key={ref.id} value={ref.imageUrl}>
                   {ref.label}
