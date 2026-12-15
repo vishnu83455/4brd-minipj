@@ -176,6 +176,7 @@ app.post('/api/auth/bootstrap-admin', (req, res) => {
 
     const userId = Number(result.lastInsertRowid);
     const session = createSession(userId);
+    res.cookie('evidence_session',session.token,{httpOnly:true,sameSite:'strict',path:'/api/uploads',expires:new Date(session.expiresAt)});
     writeAuditLog(username, 'ADMIN_CLAIMED', 'user', String(userId), `Initial local administrator claimed (${badgeNumber}).`);
 
     res.status(201).json({
@@ -248,6 +249,7 @@ app.post('/api/auth/login', (req, res) => {
       if(!existing.active||existing.role!=='admin'){res.status(401).json({error:'Invalid workstation credentials or inactive account.'});return;}
       loginAttempts.delete(key);
       const session = createSession(existing.id);
+      res.cookie('evidence_session',session.token,{httpOnly:true,sameSite:'strict',path:'/api/uploads',expires:new Date(session.expiresAt)});
       writeAuditLog(existing.username, 'USER_SIGN_IN', 'user', String(existing.id), 'Authenticated via configured environment passcode.');
       res.json({
         token: session.token,
@@ -289,6 +291,7 @@ app.post('/api/auth/login', (req, res) => {
 
   loginAttempts.delete(key);
   const session = createSession(userRow.id);
+  res.cookie('evidence_session',session.token,{httpOnly:true,sameSite:'strict',path:'/api/uploads',expires:new Date(session.expiresAt)});
   writeAuditLog(userRow.username, 'USER_SIGN_IN', 'user', String(userRow.id), `Signed in as ${userRow.role}.`);
 
   res.json({
@@ -307,6 +310,7 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 app.post('/api/auth/logout', requireAuth(), (req: AuthedRequest, res) => {
+  res.clearCookie('evidence_session',{httpOnly:true,sameSite:'strict',path:'/api/uploads'});
   if (req.authToken) {
     deleteSession(req.authToken);
   }
@@ -869,6 +873,13 @@ app.post('/api/uploads', requireAuth(['technician', 'inspector', 'admin']), (req
 });
 
 app.get('/api/uploads/:filename', (req, res) => {
+  res.setHeader('Cache-Control','private, no-store');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  const cookieToken=(req.headers.cookie??'').split(';').map(s=>s.trim()).find(s=>s.startsWith('evidence_session='))?.slice('evidence_session='.length);
+  const token=extractBearerToken(req)??cookieToken;
+  if(!token||!/^[a-f0-9]{64}$/.test(token)||!getUserBySessionToken(token)){
+    res.status(401).json({error:'Authenticated evidence access required.'});return;
+  }
   const filename = String(req.params.filename ?? '');
   if (!SAFE_UPLOAD_FILENAME.test(filename)) {
     res.status(400).json({ error: 'Invalid filename.' });
