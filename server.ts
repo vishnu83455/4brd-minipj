@@ -754,12 +754,15 @@ app.post('/api/blades/:id/replacement', requireAuth(['admin']), (req:AuthedReque
   if(!Number.isSafeInteger(id)||id<=0||serial.length<3||serial.length>250||reason.length<5||reason.length>2000){res.status(400).json({error:'Valid replacement serial and reason required.'});return;}
   const old=db.prepare('SELECT b.*,c.lifecycle_status FROM blade_registry b JOIN components c ON c.id=b.component_id WHERE b.id=?').get(id) as {component_id:number;blade_index:number;removed_at:string|null;lifecycle_status:string}|undefined;
   if(!old){res.status(404).json({error:'Blade not found.'});return;}
-  if(old.removed_at||old.lifecycle_status==='retired'||db.prepare('SELECT id FROM inspections WHERE component_id=? AND blade_index=? LIMIT 1').get(old.component_id,old.blade_index)){res.status(409).json({error:'Replacement requires active blade without inspection history until identity-specific coverage is supported.'});return;}
+  if(old.removed_at||old.lifecycle_status==='retired'||db.prepare('SELECT id FROM inspections WHERE component_id=? AND blade_index=? AND blade_id IS NULL LIMIT 1').get(old.component_id,old.blade_index)){res.status(409).json({error:'Replacement requires an active blade and reconciled inspection identities.'});return;}
+  if(db.prepare("SELECT id FROM inspections WHERE blade_id=? AND status IN ('pending_review','hold') LIMIT 1").get(id)){res.status(409).json({error:'Resolve pending or held blade inspections before replacement.'});return;}
+  if(db.prepare("SELECT id FROM maintenance_orders WHERE component_id=? AND status='scheduled' LIMIT 1").get(old.component_id)){res.status(409).json({error:'Close scheduled maintenance orders before registry replacement.'});return;}
   try{const replacementId=db.transaction(()=>{
     const now=new Date().toISOString(), actor=req.authUser!.username;
     db.prepare('UPDATE blade_registry SET removed_at=?,removed_by=?,removal_reason=? WHERE id=?').run(now,actor,reason,id);
     const result=db.prepare('INSERT INTO blade_registry(component_id,blade_index,serial_number,installed_at,installed_by,installation_reason) VALUES(?,?,?,?,?,?)').run(old.component_id,old.blade_index,serial,now,actor,reason);
     const replacementId=Number(result.lastInsertRowid);
+    db.prepare("UPDATE components SET status=CASE WHEN status='indications_flagged' THEN status ELSE 'in_progress' END WHERE id=?").run(old.component_id);
     writeAuditLog(actor,'BLADE_REPLACED','blade',String(id),JSON.stringify({replacementId,serial,reason}));
     return replacementId;
   })();res.status(201).json({id:replacementId});}catch{res.status(409).json({error:'Replacement failed; check serial uniqueness.'});}
