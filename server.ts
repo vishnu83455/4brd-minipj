@@ -860,7 +860,7 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   const engineId = Number(req.body?.engineId);
   const componentId = Number(req.body?.componentId);
   const serialNumber = String(req.body?.serialNumber ?? '').trim().toUpperCase();
-  const bladeIndex = Math.round(Number(req.body?.bladeIndex ?? 1));
+  const bladeIndex = Number(req.body?.bladeIndex ?? 1);
   const inspectionType = String(req.body?.inspectionType ?? '').trim();
   const referenceImageUrl = String(req.body?.referenceImageUrl ?? '').trim();
   const capturedImageUrl = String(req.body?.capturedImageUrl ?? '').trim();
@@ -894,7 +894,11 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   }
 
   if (db.prepare("SELECT id FROM components WHERE id=? AND lifecycle_status='retired'").get(componentId)) {res.status(409).json({error:'Retired components cannot accept new inspections.'});return;}
-  const clampedBladeIndex = Math.max(1, Math.min(componentRow.blade_count, bladeIndex));
+  if(!Number.isSafeInteger(bladeIndex)||bladeIndex<1||bladeIndex>componentRow.blade_count){res.status(400).json({error:'Blade position outside assembly.'});return;}
+  const clampedBladeIndex = bladeIndex;
+  const registeredBlade=db.prepare('SELECT id,serial_number FROM blade_registry WHERE component_id=? AND blade_index=? AND removed_at IS NULL').get(componentId,bladeIndex) as {id:number;serial_number:string}|undefined;
+  if(registeredBlade&&registeredBlade.serial_number!==serialNumber){res.status(409).json({error:'Serial number does not match the registered blade at this position.'});return;}
+  if(req.body?.bladeId!=null&&req.body.bladeId!==registeredBlade?.id){res.status(409).json({error:'Blade identity changed. Refresh the registry before saving.'});return;}
   const indicationsCount = Array.isArray(diffAnalysis.indications) ? diffAnalysis.indications.length : 0;
   const maxDeviationMm = Number(geometryDeviation.maxAbsDeviationMm ?? 0);
   const countRow = db.prepare('SELECT COUNT(*) AS count FROM inspections').get() as { count: number };
@@ -905,11 +909,11 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     .prepare(
       `
       INSERT INTO inspections (
-        record_code, engine_id, component_id, serial_number, blade_index,
+        record_code, engine_id, component_id, serial_number, blade_index, blade_id,
         inspection_type, technician_name, reference_image_url, captured_image_url,
         metadata_json, quality_metrics_json, diff_analysis_json, geometry_deviation_json,
         indications_count, max_deviation_mm, status, review_notes, reviewed_by, reviewed_at, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', '', NULL, NULL, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', '', NULL, NULL, ?)
       `
     )
     .run(
@@ -918,6 +922,7 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
       componentId,
       serialNumber,
       clampedBladeIndex,
+      registeredBlade?.id ?? null,
       inspectionType,
       `${req.authUser!.fullName} (${req.authUser!.badgeNumber})`,
       referenceImageUrl,
