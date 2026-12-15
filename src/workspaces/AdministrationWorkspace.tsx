@@ -620,6 +620,7 @@ function ComponentCorrectionPanel({components,token,onSaved}:{components:Compone
     </select>
     {component && <LifecycleControl key={component.id+':'+component.lifecycleStatus} component={component} token={token} onSaved={onSaved}/>}
     {component && <ReferenceControl key={component.id+':'+component.referenceImageUrl} component={component} token={token} onSaved={onSaved}/>}
+    {component && <BladeCountControl key={component.id+':'+component.bladeCount+':'+component.lifecycleStatus} component={component} token={token} onSaved={onSaved}/>}
     {component && <ComponentCorrectionForm key={component.id+':'+component.componentCode+':'+component.partNumber+':'+component.name+':'+component.materialSpec+':'+component.inspectionIntervalHrs} component={component} token={token} onSaved={onSaved}/>}
   </section>;
 }
@@ -721,6 +722,28 @@ function ReferenceControl({component,token,onSaved}:{component:ComponentRecord;t
     <input aria-label="New reference image" type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={e=>{const f=e.target.files?.[0];if(f&&['image/jpeg','image/png','image/webp'].includes(f.type)&&f.size<=10*1024*1024&&f.size>=16){setFile(f);setMessage('');}else{setFile(null);setMessage('Select JPEG, PNG or WebP up to 10 MB.');}}}/>
     <label>Replacement reason<input required minLength={5} maxLength={2000} disabled={busy} className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={reason} onChange={e=>setReason(e.target.value)}/></label>
     <button disabled={busy||!file||reason.trim().length<5} className="border border-sky-500 p-2 text-sky-300">Save new reference</button>
+    {message && <p role="status">{message}</p>}
+  </form>;
+}
+
+function BladeCountControl({component,token,onSaved}:{component:ComponentRecord;token:string;onSaved:()=>void}) {
+  const [count,setCount]=useState(String(component.bladeCount));
+  const [reason,setReason]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  const locked=component.lifecycleStatus==='retired'||(component.inspectedCount??0)>0;
+  return <form className="space-y-2 border border-[#223047] p-3" onSubmit={async e=>{
+    e.preventDefault();if(locked||busy)return;setBusy(true);setMessage('');
+    try{await apiRequest('/api/components/'+component.id+'/blade-count',{method:'PATCH',token,body:{bladeCount:Number(count),reason}});setMessage('Blade count corrected.');setReason('');onSaved();}
+    catch(err){setMessage(err instanceof Error?err.message:'Blade count correction failed.');}
+    finally{setBusy(false);}
+  }}>
+    <h3 className="font-semibold">Blade count correction</h3>
+    <p>Current registered count: {component.bladeCount}. Only active components without inspection or maintenance history can be corrected.</p>
+    <label>Corrected count<input className="block w-full border border-[#223047] bg-[#0b1220] p-2" type="number" required min={1} max={240} step={1} disabled={locked||busy} value={count} onChange={e=>setCount(e.target.value)}/></label>
+    <label>Correction reason<input className="block w-full border border-[#223047] bg-[#0b1220] p-2" required minLength={5} maxLength={2000} disabled={locked||busy} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+    <button disabled={locked||busy||!Number.isInteger(Number(count))||Number(count)<1||Number(count)>240||Number(count)===component.bladeCount||reason.trim().length<5} className="border border-sky-500 p-2 text-sky-300">Save blade count correction</button>
+    {locked && <p>Correction locked due to retirement or recorded inspections.</p>}
     {message && <p role="status">{message}</p>}
   </form>;
 }
