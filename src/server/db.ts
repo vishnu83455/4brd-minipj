@@ -148,6 +148,22 @@ export function initializeDatabase(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_component_transfers_component ON component_transfers(component_id, id);
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS blade_registry (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      component_id INTEGER NOT NULL REFERENCES components(id) ON DELETE RESTRICT,
+      blade_index INTEGER NOT NULL CHECK(blade_index BETWEEN 1 AND 240),
+      serial_number TEXT NOT NULL UNIQUE,
+      installed_at TEXT NOT NULL,
+      installed_by TEXT NOT NULL,
+      installation_reason TEXT NOT NULL,
+      removed_at TEXT,
+      removed_by TEXT,
+      removal_reason TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_blade_registry_active_slot
+      ON blade_registry(component_id, blade_index) WHERE removed_at IS NULL;
+  `);
   seedInitialDataIfEmpty();
 }
 
