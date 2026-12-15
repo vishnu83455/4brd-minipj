@@ -286,6 +286,7 @@ export default function App() {
 
           {activeWorkspace === 'engine-explorer' && (
             <EngineExplorerWorkspace
+              inspections={inspections}
               engines={engines}
               components={components}
               onOpenInInspectionStudio={(_engId, compId) =>
