@@ -373,7 +373,8 @@ app.get('/api/dashboard', (_req, res) => {
     },
     componentStatus: componentRows.map((r) => ({
       componentId: Number(r.component_id),
-      componentCode: String(r.component_code),
+      lifecycleStatus: r.lifecycle_status === 'retired' ? 'retired' : 'active',
+    componentCode: String(r.component_code),
       name: String(r.name),
       section: String(r.section) as EngineSectionId,
       engineSerial: String(r.engine_serial),
@@ -630,6 +631,20 @@ app.patch('/api/components/:id', requireAuth(['admin']), (req: AuthedRequest, re
   } catch {res.status(409).json({error:'Correction failed; check for duplicate component code.'});}
 });
 
+app.patch('/api/components/:id/lifecycle', requireAuth(['admin']), (req: AuthedRequest,res)=>{
+  const id=Number(req.params.id);
+  const status=String(req.body?.status ?? '');
+  const reason=String(req.body?.reason ?? '').trim();
+  if(!Number.isSafeInteger(id)||id<=0||!['active','retired'].includes(status)||reason.length<5||reason.length>2000){res.status(400).json({error:'Valid lifecycle status and reason required.'});return;}
+  const old=db.prepare('SELECT lifecycle_status FROM components WHERE id=?').get(id) as {lifecycle_status:string}|undefined;
+  if(!old){res.status(404).json({error:'Component not found.'});return;}
+  if(old.lifecycle_status===status){res.json({id,status});return;}
+  db.transaction(()=>{
+    db.prepare('UPDATE components SET lifecycle_status=? WHERE id=?').run(status,id);
+    writeAuditLog(req.authUser!.username,'COMPONENT_LIFECYCLE_CHANGED','component',String(id),JSON.stringify({before:old.lifecycle_status,after:status,reason}));
+  })();
+  res.json({id,status});
+});
 // ---------- Maintenance work orders ----------
 app.get('/api/components/:id/maintenance', requireAuth(['technician','inspector','admin']), (req, res) => {
   const id = Number(req.params.id);
@@ -647,6 +662,7 @@ app.post('/api/components/:id/maintenance', requireAuth(['inspector','admin']), 
     res.status(400).json({error:'Valid component, work order, activity, description and due date required.'}); return;
   }
   if (!db.prepare('SELECT id FROM components WHERE id = ?').get(id)) { res.status(404).json({error:'Component not found.'}); return; }
+  if (db.prepare("SELECT id FROM components WHERE id=? AND lifecycle_status='retired'").get(id)) {res.status(409).json({error:'Retired components cannot accept new maintenance orders.'});return;}
   try {
     const orderId = db.transaction(() => {
       const result = db.prepare('INSERT INTO maintenance_orders(component_id,work_order,kind,description,due_date,created_by,created_at) VALUES(?,?,?,?,?,?,?)').run(id,workOrder,kind,description,dueDate,req.authUser!.username,new Date().toISOString());
@@ -773,6 +789,7 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     return;
   }
 
+  if (db.prepare("SELECT id FROM components WHERE id=? AND lifecycle_status='retired'").get(componentId)) {res.status(409).json({error:'Retired components cannot accept new inspections.'});return;}
   const clampedBladeIndex = Math.max(1, Math.min(componentRow.blade_count, bladeIndex));
   const indicationsCount = Array.isArray(diffAnalysis.indications) ? diffAnalysis.indications.length : 0;
   const maxDeviationMm = Number(geometryDeviation.maxAbsDeviationMm ?? 0);
