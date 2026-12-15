@@ -49,6 +49,7 @@ export interface EngineRecord {
 }
 
 export interface ComponentRecord {
+  activeBladeIds?: Record<number, number>;
   lifecycleStatus?: 'active' | 'retired';
   id: number;
   engineId: number;
@@ -138,6 +139,7 @@ export interface InspectionMetadata {
 }
 
 export interface InspectionRecord {
+  bladeId?: number | null;
   id: number;
   recordCode: string;
   engineId: number;
