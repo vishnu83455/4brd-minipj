@@ -24,8 +24,12 @@ export function computeComponentCoverage(
   inspections: InspectionRecord[]
 ): StageCoverageSummary {
   const relevant = inspections
-    .filter((ins) => ins.componentId === component.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .filter((ins) => {
+      if(ins.componentId!==component.id||ins.engineId!==component.engineId)return false;
+      const activeId=component.activeBladeIds?.[ins.bladeIndex];
+      return activeId===undefined ? ins.bladeId==null : ins.bladeId===activeId;
+    })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id-a.id);
 
   const latestByBlade = new Map<number, InspectionRecord>();
   for (const ins of relevant) {
