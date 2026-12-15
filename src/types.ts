@@ -49,6 +49,7 @@ export interface EngineRecord {
 }
 
 export interface ComponentRecord {
+  lifecycleStatus?: 'active' | 'retired';
   id: number;
   engineId: number;
   engineSerial?: string;
