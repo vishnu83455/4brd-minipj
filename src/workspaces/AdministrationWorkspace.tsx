@@ -242,7 +242,7 @@ export function AdministrationWorkspace({
       )}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        {isAdmin && authToken && <ComponentCorrectionPanel components={components} token={authToken} onSaved={()=>{onDataChanged();loadAdminRecords();}} />}
+        {isAdmin && authToken && <ComponentCorrectionPanel engines={engines} components={components} token={authToken} onSaved={()=>{onDataChanged();loadAdminRecords();}} />}
         {isAdmin && authToken && <EngineCorrectionPanel engines={engines} token={authToken} onSaved={()=>{onDataChanged();loadAdminRecords();}} />}
         {/* Register Engine */}
         <section className="border border-[#223047] bg-[#0f1724] p-4 xl:col-span-6">
@@ -606,7 +606,7 @@ export function AdministrationWorkspace({
   );
 }
 
-function ComponentCorrectionPanel({components,token,onSaved}:{components:ComponentRecord[];token:string;onSaved:()=>void}) {
+function ComponentCorrectionPanel({engines,components,token,onSaved}:{engines:EngineRecord[];components:ComponentRecord[];token:string;onSaved:()=>void}) {
   const [selected,setSelected] = useState<number|null>(null);
   const [search,setSearch] = useState('');
   const component = components.find(c=>c.id===selected);
@@ -620,6 +620,7 @@ function ComponentCorrectionPanel({components,token,onSaved}:{components:Compone
     </select>
     {component && <LifecycleControl key={component.id+':'+component.lifecycleStatus} component={component} token={token} onSaved={onSaved}/>}
     {component && <ReferenceControl key={component.id+':'+component.referenceImageUrl} component={component} token={token} onSaved={onSaved}/>}
+    {component && <TransferControl key={component.id+':'+component.engineId+':'+component.lifecycleStatus} component={component} engines={engines} token={token} onSaved={onSaved}/>}
     {component && <BladeCountControl key={component.id+':'+component.bladeCount+':'+component.lifecycleStatus} component={component} token={token} onSaved={onSaved}/>}
     {component && <ComponentCorrectionForm key={component.id+':'+component.componentCode+':'+component.partNumber+':'+component.name+':'+component.materialSpec+':'+component.inspectionIntervalHrs} component={component} token={token} onSaved={onSaved}/>}
   </section>;
@@ -746,4 +747,54 @@ function BladeCountControl({component,token,onSaved}:{component:ComponentRecord;
     {locked && <p>Correction locked due to retirement or recorded inspections.</p>}
     {message && <p role="status">{message}</p>}
   </form>;
+}
+
+interface TransferRecord {
+  id:number;
+  source_engine_id:number;
+  destination_engine_id:number;
+  source_engine_serial:string;
+  destination_engine_serial:string;
+  reason:string;
+  transferred_by:string;
+  transferred_at:string;
+}
+function TransferControl({component,engines,token,onSaved}:{component:ComponentRecord;engines:EngineRecord[];token:string;onSaved:()=>void}) {
+  const [destination,setDestination]=useState('');
+  const [reason,setReason]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  const [history,setHistory]=useState<TransferRecord[]>([]);
+  const [loading,setLoading]=useState(true);
+  const [historyError,setHistoryError]=useState('');
+  const locked=component.lifecycleStatus==='retired'||(component.inspectedCount??0)>0;
+  useEffect(()=>{
+    let current=true;
+    setLoading(true);setHistoryError('');
+    apiRequest<TransferRecord[]>('/api/components/'+component.id+'/transfers',{token}).then(rows=>{if(current)setHistory(rows);}).catch(err=>{if(current)setHistoryError(err instanceof Error?err.message:'History unavailable.');}).finally(()=>{if(current)setLoading(false);});
+    return ()=>{current=false;};
+  },[component.id,component.engineId,token]);
+  return <section className="space-y-3 border border-[#223047] p-3">
+    <h3 className="font-semibold">Component transfer and installation history</h3>
+    <p>Current engine: {component.engineSerial??component.engineId}. Transfers are limited to active components without inspection or maintenance history.</p>
+    <form className="space-y-2" onSubmit={async e=>{
+      e.preventDefault();if(locked||busy||!destination)return;setBusy(true);setMessage('');
+      try{await apiRequest('/api/components/'+component.id+'/transfers',{method:'POST',token,body:{destinationEngineId:Number(destination),reason}});setMessage('Transfer saved.');setDestination('');setReason('');onSaved();}
+      catch(err){setMessage(err instanceof Error?err.message:'Transfer failed.');}
+      finally{setBusy(false);}
+    }}>
+      <label>Destination engine<select required disabled={locked||busy} className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={destination} onChange={e=>setDestination(e.target.value)}>
+        <option value="">Select destination</option>
+        {engines.filter(e=>e.id!==component.engineId).map(e=><option key={e.id} value={e.id}>{e.serialNumber} · {e.modelCode}</option>)}
+      </select></label>
+      <label>Transfer reason<input required minLength={5} maxLength={2000} disabled={locked||busy} className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      <button disabled={locked||busy||!destination||reason.trim().length<5} className="border border-sky-500 p-2 text-sky-300">Transfer component</button>
+      {message && <p role="status">{message}</p>}
+    </form>
+    <h4 className="font-semibold">Recorded transfers</h4>
+    {loading?<p>Loading history...</p>:historyError?<p role="alert">{historyError}</p>:history.length===0?<p>No recorded transfers.</p>:history.map(t=><div key={t.id} className="border-t border-[#223047] pt-2">
+      <p>{t.source_engine_serial} → {t.destination_engine_serial}</p>
+      <p>{t.transferred_at} · {t.transferred_by}</p><p>{t.reason}</p>
+    </div>)}
+  </section>;
 }
