@@ -645,6 +645,22 @@ app.patch('/api/components/:id/lifecycle', requireAuth(['admin']), (req: AuthedR
   })();
   res.json({id,status});
 });
+app.patch('/api/components/:id/reference', requireAuth(['admin']), (req: AuthedRequest,res)=>{
+  const id=Number(req.params.id);
+  const url=String(req.body?.referenceImageUrl ?? '');
+  const reason=String(req.body?.reason ?? '').trim();
+  const filename=url.startsWith('/api/uploads/')?url.slice('/api/uploads/'.length):'';
+  if(!Number.isSafeInteger(id)||id<=0||!SAFE_UPLOAD_FILENAME.test(filename)||reason.length<5||reason.length>2000){res.status(400).json({error:'A local uploaded image and correction reason are required.'});return;}
+  const file=path.join(UPLOADS_DIR,filename);
+  if(!fs.existsSync(file)||!fs.statSync(file).isFile()){res.status(404).json({error:'Uploaded image not found.'});return;}
+  const old=db.prepare('SELECT reference_image_url FROM components WHERE id=?').get(id) as {reference_image_url:string}|undefined;
+  if(!old){res.status(404).json({error:'Component not found.'});return;}
+  db.transaction(()=>{
+    db.prepare('UPDATE components SET reference_image_url=? WHERE id=?').run(url,id);
+    writeAuditLog(req.authUser!.username,'COMPONENT_REFERENCE_CHANGED','component',String(id),JSON.stringify({before:old.reference_image_url,after:url,reason}));
+  })();
+  res.json({id,referenceImageUrl:url});
+});
 // ---------- Maintenance work orders ----------
 app.get('/api/components/:id/maintenance', requireAuth(['technician','inspector','admin']), (req, res) => {
   const id = Number(req.params.id);
