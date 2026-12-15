@@ -243,6 +243,7 @@ export function AdministrationWorkspace({
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {isAdmin && authToken && <ComponentCorrectionPanel components={components} token={authToken} onSaved={()=>{onDataChanged();loadAdminRecords();}} />}
+        {isAdmin && authToken && <EngineCorrectionPanel engines={engines} token={authToken} onSaved={()=>{onDataChanged();loadAdminRecords();}} />}
         {/* Register Engine */}
         <section className="border border-[#223047] bg-[#0f1724] p-4 xl:col-span-6">
           <h2 className="mb-3 flex items-center gap-2 border-b border-[#223047] pb-2 text-xs font-semibold text-slate-100">
@@ -635,6 +636,37 @@ function ComponentCorrectionForm({component,token,onSaved}:{component:ComponentR
       <input className="block w-full border border-[#223047] bg-[#0b1220] p-2" required type={key==='inspectionIntervalHrs'?'number':'text'} min={key==='inspectionIntervalHrs'?1:undefined} step={key==='inspectionIntervalHrs'?1:undefined} minLength={key==='reason'?5:undefined} maxLength={key==='reason'?2000:250} value={form[key]} onChange={e=>setForm(f=>({...f,[key]:e.target.value}))}/>
     </label>)}
     <button disabled={busy} className="border border-sky-500 p-2 text-sky-300">Save audited correction</button>
+    {message && <p role="status">{message}</p>}
+  </form>;
+}
+
+function EngineCorrectionPanel({engines,token,onSaved}:{engines:EngineRecord[];token:string;onSaved:()=>void}) {
+  const [id,setId]=useState('');
+  const engine=engines.find(e=>String(e.id)===id);
+  return <section className="space-y-3 border border-[#223047] bg-[#0f1724] p-4 text-xs text-slate-200">
+    <h2 className="text-sm font-semibold">Administrator · Engine corrections</h2>
+    <select aria-label="Select engine" className="w-full border border-[#223047] bg-[#0b1220] p-2" value={id} onChange={e=>setId(e.target.value)}>
+      <option value="">Select engine to edit</option>
+      {engines.map(e=><option key={e.id} value={e.id}>{e.serialNumber} · {e.modelCode}</option>)}
+    </select>
+    {engine && <EngineCorrectionForm key={JSON.stringify([engine.id,engine.serialNumber,engine.modelCode,engine.engineFamily,engine.bayLocation])} engine={engine} token={token} onSaved={onSaved}/>}
+  </section>;
+}
+function EngineCorrectionForm({engine,token,onSaved}:{engine:EngineRecord;token:string;onSaved:()=>void}) {
+  const [form,setForm]=useState({serialNumber:engine.serialNumber,modelCode:engine.modelCode,engineFamily:engine.engineFamily,bayLocation:engine.bayLocation,reason:''});
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  return <form className="grid gap-2" onSubmit={async e=>{
+    e.preventDefault();setBusy(true);setMessage('');
+    try {await apiRequest('/api/engines/'+engine.id,{method:'PATCH',token,body:form});setMessage('Correction saved.');setForm(f=>({...f,reason:''}));onSaved();}
+    catch(err){setMessage(err instanceof Error?err.message:'Correction failed.');}
+    finally{setBusy(false);}
+  }}>
+    <p>Permanent engine ID: {engine.id}</p>
+    {(['serialNumber','modelCode','engineFamily','bayLocation','reason'] as const).map(k=><label key={k}>{({serialNumber:'Engine serial number',modelCode:'Model code',engineFamily:'Engine family',bayLocation:'Bay location',reason:'Correction reason'})[k]}
+      <input className="block w-full border border-[#223047] bg-[#0b1220] p-2" required minLength={k==='reason'?5:k==='serialNumber'?3:1} maxLength={k==='reason'?2000:250} value={form[k]} onChange={e=>setForm(f=>({...f,[k]:e.target.value}))}/>
+    </label>)}
+    <button disabled={busy} className="border border-sky-500 p-2 text-sky-300">Save engine correction</button>
     {message && <p role="status">{message}</p>}
   </form>;
 }
