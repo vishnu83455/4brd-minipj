@@ -156,8 +156,8 @@ app.post('/api/auth/bootstrap-admin', (req, res) => {
     res.status(400).json({ error: 'Badge / license number is required.' });
     return;
   }
-  if (password.length < 8) {
-    res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  if ((password.length < 15 || password.length > 1024)) {
+    res.status(400).json({ error: 'Password must contain 15 to 1024 characters.' });
     return;
   }
 
@@ -1148,8 +1148,8 @@ app.post('/api/users', requireAuth(['admin']), (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Role must be technician, inspector, or admin.' });
     return;
   }
-  if (fullName.length < 2 || badgeNumber.length < 2 || password.length < 8) {
-    res.status(400).json({ error: 'Full name, badge number, and password (min 8 chars) are required.' });
+  if (fullName.length < 2 || badgeNumber.length < 2 || (password.length < 15 || password.length > 1024)) {
+    res.status(400).json({ error: 'Full name, badge number, and password (15 to 1024 characters) are required.' });
     return;
   }
 
