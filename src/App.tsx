@@ -286,6 +286,8 @@ export default function App() {
 
           {activeWorkspace === 'engine-explorer' && (
             <EngineExplorerWorkspace
+              authToken={authToken}
+              canManageMaintenance={authUser?.role === 'admin' || authUser?.role === 'inspector'}
               inspections={inspections}
               engines={engines}
               components={components}
