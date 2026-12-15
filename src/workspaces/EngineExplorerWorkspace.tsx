@@ -2,11 +2,12 @@ import { useMemo, useState } from 'react';
 import { ArrowRight, Layers, ShieldAlert } from 'lucide-react';
 import { Engine3DViewport } from '../components/Engine3DViewport';
 import { Engine2DSchematic } from '../components/Engine2DSchematic';
-import type { ComponentRecord, EngineRecord, EngineSectionId } from '../types';
+import type { ComponentRecord, EngineRecord, EngineSectionId, InspectionRecord } from '../types';
 
 interface EngineExplorerWorkspaceProps {
   engines: EngineRecord[];
   components: ComponentRecord[];
+  inspections?: InspectionRecord[];
   onOpenInInspectionStudio: (engineId: number, componentId: number) => void;
 }
 
@@ -61,11 +62,13 @@ const SECTION_ENGINEERING_NOTES: Record<
 export function EngineExplorerWorkspace({
   engines,
   components,
+  inspections = [],
   onOpenInInspectionStudio,
 }: EngineExplorerWorkspaceProps) {
   const [selectedEngineId, setSelectedEngineId] = useState<number>(engines[0]?.id ?? 1);
   const [selectedSection, setSelectedSection] = useState<EngineSectionId>('hpt');
 
+  const [selectedComponentId, setSelectedComponentId] = useState<number | null>(null);
   const activeEngine = engines.find((e) => e.id === selectedEngineId) ?? engines[0];
   const engineComponents = useMemo(
     () => components.filter((c) => c.engineId === activeEngine?.id),
@@ -74,12 +77,13 @@ export function EngineExplorerWorkspace({
 
   const selectedComponent = useMemo(
     () =>
-      engineComponents.find((c) => c.section === selectedSection) ??
-      components.find((c) => c.section === selectedSection) ??
-      engineComponents[0],
-    [engineComponents, components, selectedSection]
+      engineComponents.find((c) => c.id === selectedComponentId && c.section === selectedSection) ??
+      engineComponents.find((c) => c.section === selectedSection),
+    [engineComponents, selectedComponentId, selectedSection]
   );
 
+  const history = inspections.filter(i => i.componentId === selectedComponent?.id && i.engineId === activeEngine?.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const engNote = SECTION_ENGINEERING_NOTES[selectedSection];
 
   return (
@@ -243,12 +247,12 @@ export function EngineExplorerWorkspace({
               </div>
               <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
                 {engineComponents.map((comp) => {
-                  const active = comp.section === selectedSection;
+                  const active = comp.id === selectedComponent?.id;
                   return (
                     <button
                       key={comp.id}
                       type="button"
-                      onClick={() => setSelectedSection(comp.section)}
+                      onClick={() => { setSelectedSection(comp.section); setSelectedComponentId(comp.id); }}
                       className={`flex w-full items-center justify-between border px-2.5 py-1.5 text-left text-xs transition-colors ${
                         active
                           ? 'border-sky-500 bg-sky-500/15 text-sky-200'
@@ -267,6 +271,47 @@ export function EngineExplorerWorkspace({
           </div>
         </aside>
       </div>
+      {selectedComponent && (
+        <section className="border border-[#223047] bg-[#0f1724] p-4 text-xs text-slate-200">
+          <h2 className="text-base font-semibold">Digital Component Passport</h2>
+          <p className="mt-1 text-slate-400">Assembly-level registry and recorded inspection history. Not an airworthiness determination.</p>
+          <div className="my-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[
+              ['Engine serial', activeEngine?.serialNumber],
+              ['Component code', selectedComponent.componentCode],
+              ['Part number', selectedComponent.partNumber],
+              ['Registered', selectedComponent.createdAt],
+              ['Registry status', selectedComponent.status],
+              ['Inspection interval (hours)', selectedComponent.inspectionIntervalHrs],
+              ['Recorded inspections', history.length],
+              ['Last recorded inspection', history[0]?.createdAt ?? 'None'],
+            ].map(([label, value]) => (
+              <div key={label} className="border border-[#223047] p-2">
+                <div className="text-slate-400">{label}</div>
+                <div className="mt-1 break-words font-mono">{value}</div>
+              </div>
+            ))}
+          </div>
+          <h3 className="mb-2 font-semibold">Inspection history</h3>
+          {history.length === 0 ? <p className="text-slate-400">No inspection records available for this assembly.</p> : (
+            <div className="max-h-80 space-y-2 overflow-y-auto">
+              {history.map(record => (
+                <article key={record.id} className="border border-[#223047] p-3">
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <strong>{record.recordCode}</strong>
+                    <span>{record.status}</span>
+                  </div>
+                  <p className="mt-1 text-slate-400">{record.createdAt} · Blade {record.bladeIndex} · Recorded serial: {record.serialNumber}</p>
+                  <p>Source: {record.metadata.captureSource === 'calibration_sample' ? 'Calibration sample (demonstration)' : record.metadata.captureSource} · Technician: {record.technicianName}</p>
+                  <p>Reviewer: {record.reviewedBy ?? 'Not reviewed'}</p>
+                  {record.reviewNotes && <p className="mt-1 break-words">Review notes: {record.reviewNotes}</p>}
+                </article>
+              ))}
+            </div>
+          )}
+          <p className="mt-3 text-slate-400">Installation and maintenance event history are not yet recorded by this module.</p>
+        </section>
+      )}
     </div>
   );
 }
