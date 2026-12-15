@@ -676,6 +676,28 @@ app.patch('/api/components/:id/blade-count', requireAuth(['admin']), (req: Authe
   })();
   res.json({id,bladeCount:count});
 });
+app.get('/api/components/:id/transfers', requireAuth(['admin','inspector','technician']), (req,res)=>{
+  const id=Number(req.params.id);
+  if(!Number.isSafeInteger(id)||id<=0){res.status(400).json({error:'Invalid component ID.'});return;}
+  res.json(db.prepare('SELECT t.*, s.serial_number AS source_engine_serial, d.serial_number AS destination_engine_serial FROM component_transfers t JOIN engines s ON s.id=t.source_engine_id JOIN engines d ON d.id=t.destination_engine_id WHERE t.component_id=? ORDER BY t.id DESC').all(id));
+});
+app.post('/api/components/:id/transfers', requireAuth(['admin']), (req:AuthedRequest,res)=>{
+  const id=Number(req.params.id);
+  const destination=req.body?.destinationEngineId;
+  const reason=String(req.body?.reason??'').trim();
+  if(!Number.isSafeInteger(id)||id<=0||typeof destination!=='number'||!Number.isSafeInteger(destination)||destination<=0||reason.length<5||reason.length>2000){res.status(400).json({error:'Valid component, destination engine and transfer reason required.'});return;}
+  const old=db.prepare('SELECT engine_id,lifecycle_status FROM components WHERE id=?').get(id) as {engine_id:number;lifecycle_status:string}|undefined;
+  if(!old||!db.prepare('SELECT id FROM engines WHERE id=?').get(destination)){res.status(404).json({error:'Component or destination engine not found.'});return;}
+  if(old.engine_id===destination||old.lifecycle_status==='retired'){res.status(409).json({error:'Transfer requires an active component and a different engine.'});return;}
+  if(db.prepare('SELECT id FROM inspections WHERE component_id=? LIMIT 1').get(id)||db.prepare('SELECT id FROM maintenance_orders WHERE component_id=? LIMIT 1').get(id)){res.status(409).json({error:'Transfer blocked: existing inspection or maintenance history requires installation-specific tracking.'});return;}
+  const now=new Date().toISOString();
+  db.transaction(()=>{
+    db.prepare('INSERT INTO component_transfers(component_id,source_engine_id,destination_engine_id,reason,transferred_by,transferred_at) VALUES(?,?,?,?,?,?)').run(id,old.engine_id,destination,reason,req.authUser!.username,now);
+    db.prepare("UPDATE components SET engine_id=?,status='awaiting_inspection' WHERE id=?").run(destination,id);
+    writeAuditLog(req.authUser!.username,'COMPONENT_TRANSFERRED','component',String(id),JSON.stringify({sourceEngineId:old.engine_id,destinationEngineId:destination,reason}));
+  })();
+  res.json({id,engineId:destination});
+});
 // ---------- Maintenance work orders ----------
 app.get('/api/components/:id/maintenance', requireAuth(['technician','inspector','admin']), (req, res) => {
   const id = Number(req.params.id);
