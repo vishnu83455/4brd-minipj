@@ -330,7 +330,7 @@ app.get('/api/dashboard', (_req, res) => {
              MAX(i.created_at) AS last_inspected_at
       FROM components c
       JOIN engines e ON e.id = c.engine_id
-      LEFT JOIN inspections i ON i.component_id = c.id
+      LEFT JOIN inspections i ON i.component_id = c.id AND i.engine_id = c.engine_id AND ((i.blade_id IS NULL AND NOT EXISTS (SELECT 1 FROM blade_registry b WHERE b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL)) OR EXISTS (SELECT 1 FROM blade_registry b WHERE b.id=i.blade_id AND b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL))
       GROUP BY c.id
       ORDER BY e.serial_number ASC, c.id ASC
       `
@@ -487,9 +487,9 @@ app.get('/api/components', (req, res) => {
   }
   const sql = `
     SELECT c.*, e.serial_number AS engine_serial,
-           (SELECT COUNT(DISTINCT i.blade_index) FROM inspections i WHERE i.component_id = c.id) AS inspected_count,
-           (SELECT COALESCE(SUM(i.indications_count), 0) FROM inspections i WHERE i.component_id = c.id) AS indication_count,
-           (SELECT MAX(i.created_at) FROM inspections i WHERE i.component_id = c.id) AS last_inspected_at
+           (SELECT COUNT(DISTINCT i.blade_index) FROM inspections i WHERE i.component_id = c.id AND i.engine_id = c.engine_id AND ((i.blade_id IS NULL AND NOT EXISTS (SELECT 1 FROM blade_registry b WHERE b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL)) OR EXISTS (SELECT 1 FROM blade_registry b WHERE b.id=i.blade_id AND b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL))) AS inspected_count,
+           (SELECT COALESCE(SUM(i.indications_count), 0) FROM inspections i WHERE i.component_id = c.id AND i.engine_id = c.engine_id AND ((i.blade_id IS NULL AND NOT EXISTS (SELECT 1 FROM blade_registry b WHERE b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL)) OR EXISTS (SELECT 1 FROM blade_registry b WHERE b.id=i.blade_id AND b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL))) AS indication_count,
+           (SELECT MAX(i.created_at) FROM inspections i WHERE i.component_id = c.id AND i.engine_id = c.engine_id AND ((i.blade_id IS NULL AND NOT EXISTS (SELECT 1 FROM blade_registry b WHERE b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL)) OR EXISTS (SELECT 1 FROM blade_registry b WHERE b.id=i.blade_id AND b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL))) AS last_inspected_at
     FROM components c
     JOIN engines e ON e.id = c.engine_id
     ${engineIdParam ? 'WHERE c.engine_id = ?' : ''}
