@@ -131,6 +131,14 @@ export function initializeDatabase(): void {
     );
   `);
 
+  // Application-level append-only audit history. Database owners can still bypass triggers.
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS audit_logs_no_update BEFORE UPDATE ON audit_logs
+    BEGIN SELECT RAISE(ABORT, 'Audit records are append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete BEFORE DELETE ON audit_logs
+    BEGIN SELECT RAISE(ABORT, 'Audit records are append-only'); END;
+  `);
+
   const columns = db.prepare('PRAGMA table_info(components)').all() as {name:string}[];
   if (!columns.some(c=>c.name==='lifecycle_status')) {
     db.exec("ALTER TABLE components ADD COLUMN lifecycle_status TEXT NOT NULL DEFAULT 'active' CHECK(lifecycle_status IN ('active','retired'))");
