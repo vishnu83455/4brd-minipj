@@ -723,6 +723,32 @@ app.post('/api/components/:id/blades', requireAuth(['admin']), (req:AuthedReques
     res.status(201).json({id:bladeId});
   }catch{res.status(409).json({error:'Blade registration failed; serial or active slot may already exist.'});}
 });
+app.patch('/api/blades/:id/serial', requireAuth(['admin']), (req:AuthedRequest,res)=>{
+  const id=Number(req.params.id), serial=String(req.body?.serialNumber??'').trim().toUpperCase(), reason=String(req.body?.reason??'').trim();
+  if(!Number.isSafeInteger(id)||id<=0||serial.length<3||serial.length>250||reason.length<5||reason.length>2000){res.status(400).json({error:'Valid serial and correction reason required.'});return;}
+  const old=db.prepare('SELECT * FROM blade_registry WHERE id=?').get(id) as {serial_number:string;component_id:number;blade_index:number;removed_at:string|null}|undefined;
+  if(!old){res.status(404).json({error:'Blade not found.'});return;}
+  if(old.removed_at||db.prepare('SELECT id FROM inspections WHERE component_id=? AND blade_index=? LIMIT 1').get(old.component_id,old.blade_index)){res.status(409).json({error:'Historical blade identity requires reconciliation before correction.'});return;}
+  try{db.transaction(()=>{
+    db.prepare('UPDATE blade_registry SET serial_number=? WHERE id=?').run(serial,id);
+    writeAuditLog(req.authUser!.username,'BLADE_SERIAL_CORRECTED','blade',String(id),JSON.stringify({before:old.serial_number,after:serial,reason}));
+  })();res.json({id});}catch{res.status(409).json({error:'Serial correction failed; check uniqueness.'});}
+});
+app.post('/api/blades/:id/replacement', requireAuth(['admin']), (req:AuthedRequest,res)=>{
+  const id=Number(req.params.id), serial=String(req.body?.serialNumber??'').trim().toUpperCase(), reason=String(req.body?.reason??'').trim();
+  if(!Number.isSafeInteger(id)||id<=0||serial.length<3||serial.length>250||reason.length<5||reason.length>2000){res.status(400).json({error:'Valid replacement serial and reason required.'});return;}
+  const old=db.prepare('SELECT b.*,c.lifecycle_status FROM blade_registry b JOIN components c ON c.id=b.component_id WHERE b.id=?').get(id) as {component_id:number;blade_index:number;removed_at:string|null;lifecycle_status:string}|undefined;
+  if(!old){res.status(404).json({error:'Blade not found.'});return;}
+  if(old.removed_at||old.lifecycle_status==='retired'||db.prepare('SELECT id FROM inspections WHERE component_id=? AND blade_index=? LIMIT 1').get(old.component_id,old.blade_index)){res.status(409).json({error:'Replacement requires active blade without inspection history until identity-specific coverage is supported.'});return;}
+  try{const replacementId=db.transaction(()=>{
+    const now=new Date().toISOString(), actor=req.authUser!.username;
+    db.prepare('UPDATE blade_registry SET removed_at=?,removed_by=?,removal_reason=? WHERE id=?').run(now,actor,reason,id);
+    const result=db.prepare('INSERT INTO blade_registry(component_id,blade_index,serial_number,installed_at,installed_by,installation_reason) VALUES(?,?,?,?,?,?)').run(old.component_id,old.blade_index,serial,now,actor,reason);
+    const replacementId=Number(result.lastInsertRowid);
+    writeAuditLog(actor,'BLADE_REPLACED','blade',String(id),JSON.stringify({replacementId,serial,reason}));
+    return replacementId;
+  })();res.status(201).json({id:replacementId});}catch{res.status(409).json({error:'Replacement failed; check serial uniqueness.'});}
+});
 // ---------- Maintenance work orders ----------
 app.get('/api/components/:id/maintenance', requireAuth(['technician','inspector','admin']), (req, res) => {
   const id = Number(req.params.id);
