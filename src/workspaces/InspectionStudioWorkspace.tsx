@@ -71,6 +71,22 @@ export function InspectionStudioWorkspace({
 
   const [serialNumber, setSerialNumber] = useState<string>('HPT1-B042');
   const [bladeIndex, setBladeIndex] = useState<number>(preselectedBladeIndex ?? 14);
+  const [registry,setRegistry]=useState<{componentId:number;token:string;rows:{id:number;blade_index:number;serial_number:string;removed_at:string|null}[]}|null>(null);
+  const [registryError,setRegistryError]=useState('');
+  const registryComponentId=selectedComponent?.id;
+  useEffect(()=>{
+    let current=true;
+    setRegistry(null);setRegistryError('');
+    if(authToken&&registryComponentId){
+      apiRequest<{id:number;blade_index:number;serial_number:string;removed_at:string|null}[]>('/api/components/'+registryComponentId+'/blades',{token:authToken})
+        .then(rows=>{if(current)setRegistry({componentId:registryComponentId,token:authToken,rows});})
+        .catch(err=>{if(current)setRegistryError(err instanceof Error?err.message:'Blade registry unavailable.');});
+    }
+    return ()=>{current=false;};
+  },[registryComponentId,authToken]);
+  const registryReady=!!registry&&registry.componentId===registryComponentId&&registry.token===authToken;
+  const registeredBlade=registryReady?registry?.rows.find(b=>b.blade_index===bladeIndex&&!b.removed_at):undefined;
+  const effectiveSerial=registeredBlade?.serial_number??serialNumber;
   const [inspectionType, setInspectionType] = useState<string>(INSPECTION_TYPES[0]);
   const [referenceImageUrl, setReferenceImageUrl] = useState<string>(
     selectedComponent?.referenceImageUrl ?? REFERENCE_IMAGE_LIBRARY[0].imageUrl
@@ -239,7 +255,11 @@ export function InspectionStudioWorkspace({
       setSaveError('Select a registered engine component first.');
       return;
     }
-    if (!serialNumber.trim()) {
+    if (!registryReady) {
+      setSaveError(registryError||'Wait for blade registry verification before saving.');
+      return;
+    }
+    if (!effectiveSerial.trim()) {
       setSaveError('Component serial number is required.');
       return;
     }
@@ -274,7 +294,8 @@ export function InspectionStudioWorkspace({
         body: {
           engineId: selectedComponent.engineId,
           componentId: selectedComponent.id,
-          serialNumber: serialNumber.trim(),
+          serialNumber: effectiveSerial.trim(),
+          bladeId: registeredBlade?.id ?? null,
           bladeIndex,
           inspectionType,
           referenceImageUrl,
@@ -360,12 +381,14 @@ export function InspectionStudioWorkspace({
               <input
                 id="studio-serial"
                 type="text"
-                value={serialNumber}
+                value={effectiveSerial}
+                readOnly={!!registeredBlade}
                 onChange={(e) => setSerialNumber(e.target.value)}
                 placeholder="HPT1-B042"
                 className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
               />
             </div>
+            <div className="text-xs text-slate-300">{registeredBlade?'Registered blade ID: '+registeredBlade.id:registryError||(!authToken?'Sign in to verify blade identity.':registryReady?'Unregistered slot: manually verify serial.':'Checking blade registry...')}</div>
             <div>
               <label htmlFor="studio-blade-slot" className="mb-1 block text-xs text-slate-300">
                 Blade Slot #
@@ -664,7 +687,7 @@ export function InspectionStudioWorkspace({
           <div className="flex flex-1 flex-col p-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-mono text-[11px] text-slate-300">
-                ACTIVE CAPTURE PREVIEW · {serialNumber || 'UNSET'}
+                ACTIVE CAPTURE PREVIEW · {effectiveSerial || 'UNSET'}
               </span>
               <div className="flex items-center gap-2">
                 <button
