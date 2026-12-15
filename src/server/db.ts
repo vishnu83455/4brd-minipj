@@ -131,6 +131,18 @@ export function initializeDatabase(): void {
     );
   `);
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS audit_chain (
+      audit_id INTEGER PRIMARY KEY REFERENCES audit_logs(id) ON DELETE RESTRICT,
+      previous_hash TEXT NOT NULL,
+      record_hash TEXT NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS audit_chain_no_update BEFORE UPDATE ON audit_chain
+    BEGIN SELECT RAISE(ABORT, 'Audit chain is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS audit_chain_no_delete BEFORE DELETE ON audit_chain
+    BEGIN SELECT RAISE(ABORT, 'Audit chain is append-only'); END;
+  `);
+
   // Application-level append-only audit history. Database owners can still bypass triggers.
   db.exec(`
     CREATE TRIGGER IF NOT EXISTS audit_logs_no_update BEFORE UPDATE ON audit_logs
