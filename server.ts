@@ -436,15 +436,15 @@ app.post('/api/engines', requireAuth(['admin', 'inspector']), (req: AuthedReques
   const engineFamily = String(req.body?.engineFamily ?? '').trim();
   const bayLocation = String(req.body?.bayLocation ?? '').trim();
   const totalHours = Number(req.body?.totalHours ?? 0);
-  const totalCycles = Math.round(Number(req.body?.totalCycles ?? 0));
+  const totalCycles = Number(req.body?.totalCycles ?? 0);
   const notes = String(req.body?.notes ?? '').trim();
 
   if (!serialNumber || serialNumber.length < 3 || !modelCode || !engineFamily || !bayLocation) {
     res.status(400).json({ error: 'Serial number, model code, engine family, and bay location are required.' });
     return;
   }
-  if (!Number.isFinite(totalHours) || totalHours < 0 || !Number.isFinite(totalCycles) || totalCycles < 0) {
-    res.status(400).json({ error: 'Hours and cycles must be non-negative numbers.' });
+  if (!Number.isFinite(totalHours) || totalHours < 0 || !Number.isSafeInteger(totalCycles) || totalCycles < 0) {
+    res.status(400).json({ error: 'Hours must be non-negative and cycles must be a non-negative whole number.' });
     return;
   }
 
@@ -479,7 +479,11 @@ app.post('/api/engines', requireAuth(['admin', 'inspector']), (req: AuthedReques
 });
 
 app.get('/api/components', (req, res) => {
-  const engineIdParam = req.query.engineId ? Number(req.query.engineId) : null;
+  const engineIdParam = req.query.engineId === undefined ? null : Number(req.query.engineId);
+  if (engineIdParam !== null && (!Number.isSafeInteger(engineIdParam) || engineIdParam <= 0)) {
+    res.status(400).json({ error: 'Invalid engine ID.' });
+    return;
+  }
   const sql = `
     SELECT c.*, e.serial_number AS engine_serial,
            (SELECT COUNT(DISTINCT i.blade_index) FROM inspections i WHERE i.component_id = c.id) AS inspected_count,
@@ -520,8 +524,8 @@ app.post('/api/components', requireAuth(['admin', 'inspector']), (req: AuthedReq
   const name = String(req.body?.name ?? '').trim();
   const section = String(req.body?.section ?? '').trim() as EngineSectionId;
   const partNumber = String(req.body?.partNumber ?? '').trim().toUpperCase();
-  const bladeCount = Math.round(Number(req.body?.bladeCount ?? 1));
-  const inspectionIntervalHrs = Math.round(Number(req.body?.inspectionIntervalHrs ?? 250));
+  const bladeCount = Number(req.body?.bladeCount ?? 1);
+  const inspectionIntervalHrs = Number(req.body?.inspectionIntervalHrs ?? 250);
   const materialSpec = String(req.body?.materialSpec ?? '').trim();
   const referenceImageUrl = String(req.body?.referenceImageUrl ?? '').trim();
 
@@ -533,8 +537,16 @@ app.post('/api/components', requireAuth(['admin', 'inspector']), (req: AuthedReq
     res.status(400).json({ error: 'Invalid engine section.' });
     return;
   }
-  if (bladeCount < 1 || bladeCount > 240) {
-    res.status(400).json({ error: 'Blade count must be between 1 and 240.' });
+  if (!Number.isSafeInteger(bladeCount) || bladeCount < 1 || bladeCount > 240) {
+    res.status(400).json({ error: 'Blade count must be a whole number between 1 and 240.' });
+    return;
+  }
+  if (!Number.isSafeInteger(inspectionIntervalHrs) || inspectionIntervalHrs <= 0) {
+    res.status(400).json({ error: 'Inspection interval must be a positive whole number of hours.' });
+    return;
+  }
+  if (!db.prepare('SELECT id FROM engines WHERE id = ?').get(engineId)) {
+    res.status(404).json({ error: 'Parent engine not found.' });
     return;
   }
   if (!referenceImageUrl.startsWith('/src/assets/images/') && !referenceImageUrl.startsWith('/api/uploads/')) {
