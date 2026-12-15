@@ -315,6 +315,7 @@ export function EngineExplorerWorkspace({
             </div>
           )}
           <p className="mt-3 text-slate-400">Installation history is not yet recorded.</p>
+          <BladeInspectionHistory key={selectedComponent.id+':'+(authToken??'')} componentId={selectedComponent.id} token={authToken}/>
           <MaintenancePanel key={selectedComponent.id + ":" + (authToken ?? "")} componentId={selectedComponent.id} token={authToken} canManage={canManageMaintenance} />
         </section>
       )}
@@ -375,6 +376,42 @@ function MaintenancePanel({componentId,token,canManage}:{componentId:number;toke
           {['completed','cancelled'].map(status=><button key={status} disabled={busy||(notes[o.id]??'').trim().length<5} className="border border-[#223047] p-2" onClick={()=>void save('/api/maintenance/'+o.id,'PATCH',{status,notes:notes[o.id]})}>{status==='completed'?'Complete':'Cancel order'}</button>)}
         </div>}
       </article>)}
+    </>}
+  </section>;
+}
+
+function BladeInspectionHistory({componentId,token}:{componentId:number;token:string|null}) {
+  const [blades,setBlades]=useState<{id:number;blade_index:number;serial_number:string;removed_at:string|null}[]>([]);
+  const [selected,setSelected]=useState('');
+  const [records,setRecords]=useState<InspectionRecord[]>([]);
+  const [registryError,setRegistryError]=useState('');
+  const [historyError,setHistoryError]=useState('');
+  const [loading,setLoading]=useState(false);
+  const [registryLoading,setRegistryLoading]=useState(true);
+  useEffect(()=>{
+    let current=true;
+    if(token)apiRequest<typeof blades>('/api/components/'+componentId+'/blades',{token}).then(data=>{if(current)setBlades(data);}).catch(e=>{if(current)setRegistryError(e instanceof Error?e.message:'Registry unavailable.');}).finally(()=>{if(current)setRegistryLoading(false);});
+    return ()=>{current=false;};
+  },[componentId,token]);
+  useEffect(()=>{
+    let current=true;setRecords([]);setHistoryError('');
+    if(token&&selected){setLoading(true);apiRequest<InspectionRecord[]>('/api/blades/'+selected+'/inspections',{token}).then(data=>{if(current)setRecords(data);}).catch(e=>{if(current)setHistoryError(e instanceof Error?e.message:'History unavailable.');}).finally(()=>{if(current)setLoading(false);});}
+    else setLoading(false);
+    return ()=>{current=false;};
+  },[selected,token]);
+  return <section className="space-y-2 border border-[#223047] p-3">
+    <h3 className="font-semibold">Individual blade inspection history</h3>
+    <p className="text-xs text-slate-400">Only inspections linked to the permanent blade identity appear here. Unlinked historical records remain in the assembly history.</p>
+    {!token?<p>Sign in to view blade history.</p>:registryLoading?<p>Loading blade registry...</p>:registryError?<p role="alert">{registryError}</p>:blades.length===0?<p>No registered blade identities.</p>:<>
+      <label>Select blade identity<select className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={selected} onChange={e=>{setRecords([]);setSelected(e.target.value);}}>
+        <option value="">Select blade</option>
+        {blades.map(b=><option key={b.id} value={b.id}>Position {b.blade_index} · {b.serial_number} · {b.removed_at?'Removed':'Installed'}</option>)}
+      </select></label>
+      {selected&&(loading?<p>Loading inspections...</p>:historyError?<p role="alert">{historyError}</p>:records.length===0?<p>No linked inspections.</p>:records.map(i=><div key={i.id} className="border-t border-[#223047] pt-2">
+        <p>{i.recordCode} · {i.status} · {i.createdAt}</p>
+        <p>Recorded serial: {i.serialNumber} · Engine: {i.engineSerial}</p>
+        <p>Technician: {i.technicianName}</p><p>{i.reviewNotes}</p>
+      </div>))}
     </>}
   </section>;
 }
