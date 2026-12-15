@@ -242,6 +242,7 @@ export function AdministrationWorkspace({
       )}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        {isAdmin && authToken && <ComponentCorrectionPanel components={components} token={authToken} onSaved={()=>{onDataChanged();loadAdminRecords();}} />}
         {/* Register Engine */}
         <section className="border border-[#223047] bg-[#0f1724] p-4 xl:col-span-6">
           <h2 className="mb-3 flex items-center gap-2 border-b border-[#223047] pb-2 text-xs font-semibold text-slate-100">
@@ -602,4 +603,38 @@ export function AdministrationWorkspace({
       )}
     </div>
   );
+}
+
+function ComponentCorrectionPanel({components,token,onSaved}:{components:ComponentRecord[];token:string;onSaved:()=>void}) {
+  const [selected,setSelected] = useState<number|null>(null);
+  const [search,setSearch] = useState('');
+  const component = components.find(c=>c.id===selected);
+  return <section className="space-y-3 border border-[#223047] bg-[#0f1724] p-4 text-xs text-slate-200">
+    <h2 className="text-sm font-semibold">Administrator · Component corrections</h2>
+    <p className="text-slate-400">Internal IDs and parent engines remain unchanged. Use corrections only for registry errors, not physical replacements.</p>
+    <input aria-label="Search components" placeholder="Search code, name or part number" className="w-full border border-[#223047] bg-[#0b1220] p-2" value={search} onChange={e=>setSearch(e.target.value)}/>
+    <select aria-label="Select component" className="w-full border border-[#223047] bg-[#0b1220] p-2" value={selected??''} onChange={e=>setSelected(e.target.value?Number(e.target.value):null)}>
+      <option value="">Select component to edit</option>
+      {components.filter(c=>[c.componentCode,c.name,c.partNumber,c.engineSerial??''].join(' ').toLowerCase().includes(search.toLowerCase())||c.id===selected).map(c=><option key={c.id} value={c.id}>{c.componentCode} · {c.name} · {c.engineSerial}</option>)}
+    </select>
+    {component && <ComponentCorrectionForm key={component.id+':'+component.componentCode+':'+component.partNumber+':'+component.name+':'+component.materialSpec+':'+component.inspectionIntervalHrs} component={component} token={token} onSaved={onSaved}/>}
+  </section>;
+}
+function ComponentCorrectionForm({component,token,onSaved}:{component:ComponentRecord;token:string;onSaved:()=>void}) {
+  const [form,setForm] = useState({componentCode:component.componentCode,name:component.name,partNumber:component.partNumber,materialSpec:component.materialSpec,inspectionIntervalHrs:String(component.inspectionIntervalHrs),reason:''});
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  return <form className="grid gap-2" onSubmit={async e=>{
+    e.preventDefault();setBusy(true);setMessage('');
+    try{await apiRequest('/api/components/'+component.id,{method:'PATCH',token,body:{...form,inspectionIntervalHrs:Number(form.inspectionIntervalHrs)}});setMessage('Correction saved.');setForm(f=>({...f,reason:''}));onSaved();}
+    catch(err){setMessage(err instanceof Error?err.message:'Correction failed.');}
+    finally{setBusy(false);}
+  }}>
+    <p>Permanent database ID: {component.id}</p>
+    {(['componentCode','name','partNumber','materialSpec','inspectionIntervalHrs','reason'] as const).map(key=><label key={key}>{({componentCode:'Component code',name:'Component name',partNumber:'Part number',materialSpec:'Material specification',inspectionIntervalHrs:'Inspection interval (hours)',reason:'Reason for correction'})[key]}
+      <input className="block w-full border border-[#223047] bg-[#0b1220] p-2" required type={key==='inspectionIntervalHrs'?'number':'text'} min={key==='inspectionIntervalHrs'?1:undefined} step={key==='inspectionIntervalHrs'?1:undefined} minLength={key==='reason'?5:undefined} maxLength={key==='reason'?2000:250} value={form[key]} onChange={e=>setForm(f=>({...f,[key]:e.target.value}))}/>
+    </label>)}
+    <button disabled={busy} className="border border-sky-500 p-2 text-sky-300">Save audited correction</button>
+    {message && <p role="status">{message}</p>}
+  </form>;
 }
