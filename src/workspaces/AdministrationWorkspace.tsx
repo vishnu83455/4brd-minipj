@@ -618,6 +618,7 @@ function ComponentCorrectionPanel({components,token,onSaved}:{components:Compone
       <option value="">Select component to edit</option>
       {components.filter(c=>[c.componentCode,c.name,c.partNumber,c.engineSerial??''].join(' ').toLowerCase().includes(search.toLowerCase())||c.id===selected).map(c=><option key={c.id} value={c.id}>{c.componentCode} · {c.name} · {c.engineSerial}</option>)}
     </select>
+    {component && <LifecycleControl key={component.id+':'+component.lifecycleStatus} component={component} token={token} onSaved={onSaved}/>}
     {component && <ComponentCorrectionForm key={component.id+':'+component.componentCode+':'+component.partNumber+':'+component.name+':'+component.materialSpec+':'+component.inspectionIntervalHrs} component={component} token={token} onSaved={onSaved}/>}
   </section>;
 }
@@ -668,5 +669,24 @@ function EngineCorrectionForm({engine,token,onSaved}:{engine:EngineRecord;token:
     </label>)}
     <button disabled={busy} className="border border-sky-500 p-2 text-sky-300">Save engine correction</button>
     {message && <p role="status">{message}</p>}
+  </form>;
+}
+
+function LifecycleControl({component,token,onSaved}:{component:ComponentRecord;token:string;onSaved:()=>void}) {
+  const [reason,setReason]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const retired=component.lifecycleStatus==='retired';
+  return <form className="space-y-2 border border-[#223047] p-3" onSubmit={async e=>{
+    e.preventDefault();setBusy(true);setError('');
+    try {await apiRequest('/api/components/'+component.id+'/lifecycle',{method:'PATCH',token,body:{status:retired?'active':'retired',reason}});setReason('');onSaved();}
+    catch(err){setError(err instanceof Error?err.message:'Lifecycle update failed.');}
+    finally{setBusy(false);}
+  }}>
+    <p>Lifecycle: {retired?'Retired':'Active'}</p>
+    <p>Retirement blocks new inspections and maintenance orders. Reactivation is not serviceability approval.</p>
+    <label>Reason<input required minLength={5} maxLength={2000} className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={reason} onChange={e=>setReason(e.target.value)}/></label>
+    <button disabled={busy||reason.trim().length<5} className="border border-amber-500 p-2 text-amber-300">{retired?'Reactivate component':'Retire component'}</button>
+    {error && <p role="alert">{error}</p>}
   </form>;
 }
