@@ -1183,20 +1183,23 @@ app.post('/api/users', requireAuth(['admin']), (req: AuthedRequest, res) => {
 
 app.patch('/api/users/:id', requireAuth(['admin']), (req: AuthedRequest, res) => {
   const targetId = Number(req.params.id);
-  const active = Boolean(req.body?.active);
-  if (!Number.isInteger(targetId)) {
-    res.status(400).json({ error: 'Invalid user ID.' });
+  const active = req.body?.active;
+  if (!Number.isSafeInteger(targetId) || targetId <= 0 || typeof active !== 'boolean') {
+    res.status(400).json({ error: 'Valid user ID and boolean active status required.' });
     return;
   }
   if (targetId === req.authUser!.id && !active) {
     res.status(400).json({ error: 'Cannot deactivate your own active administrator account.' });
     return;
   }
+  if(!db.prepare('SELECT id FROM users WHERE id=?').get(targetId)){res.status(404).json({error:'User not found.'});return;}
+  db.transaction(()=>{
   db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, targetId);
   if (!active) {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
   }
   writeAuditLog(req.authUser!.username, 'USER_UPDATED', 'user', String(targetId), `Set user active=${active}.`);
+  })();
   res.json({ ok: true });
 });
 
