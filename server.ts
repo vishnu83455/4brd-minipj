@@ -15,6 +15,7 @@ import {
   requireAuth,
   verifyPassword,
   writeAuditLog,
+  verifyAuditIntegrity,
   type AuthedRequest,
 } from './src/server/auth';
 import type {
@@ -1201,6 +1202,11 @@ app.patch('/api/users/:id', requireAuth(['admin']), (req: AuthedRequest, res) =>
   writeAuditLog(req.authUser!.username, 'USER_UPDATED', 'user', String(targetId), `Set user active=${active}.`);
   })();
   res.json({ ok: true });
+});
+
+app.get('/api/audit-logs/integrity', requireAuth(['admin','inspector']), (_req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  res.json(verifyAuditIntegrity());
 });
 
 app.get('/api/audit-logs', requireAuth(['admin', 'inspector']), (_req, res) => {
