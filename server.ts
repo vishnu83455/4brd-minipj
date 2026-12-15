@@ -318,7 +318,7 @@ app.post('/api/auth/logout', requireAuth(), (req: AuthedRequest, res) => {
 
 // ---------- Dashboard Overview ----------
 
-app.get('/api/dashboard', (_req, res) => {
+app.get('/api/dashboard', requireAuth(), (_req, res) => {
   const registeredEngines = (db.prepare('SELECT COUNT(*) AS count FROM engines').get() as { count: number }).count;
   const registeredComponents = (db.prepare('SELECT COUNT(*) AS count FROM components').get() as { count: number }).count;
   const totalInspections = (db.prepare('SELECT COUNT(*) AS count FROM inspections').get() as { count: number }).count;
@@ -415,7 +415,7 @@ app.get('/api/dashboard', (_req, res) => {
 
 // ---------- Engines & Components ----------
 
-app.get('/api/engines', (_req, res) => {
+app.get('/api/engines', requireAuth(), (_req, res) => {
   const rows = db
     .prepare(
       `
@@ -494,7 +494,7 @@ app.post('/api/engines', requireAuth(['admin', 'inspector']), (req: AuthedReques
   }
 });
 
-app.get('/api/components', (req, res) => {
+app.get('/api/components', requireAuth(), (req, res) => {
   const engineIdParam = req.query.engineId === undefined ? null : Number(req.query.engineId);
   if (engineIdParam !== null && (!Number.isSafeInteger(engineIdParam) || engineIdParam <= 0)) {
     res.status(400).json({ error: 'Invalid engine ID.' });
@@ -884,7 +884,7 @@ app.get('/api/uploads/:filename', (req, res) => {
 
 // ---------- Inspections & Inspector Review ----------
 
-app.get('/api/inspections', (_req, res) => {
+app.get('/api/inspections', requireAuth(), (_req, res) => {
   res.json(getAllInspections());
 });
 
@@ -1051,7 +1051,7 @@ app.post('/api/inspections/:id/review', requireAuth(['inspector', 'admin']), (re
 
 // ---------- Reports Log ----------
 
-app.get('/api/reports', (_req, res) => {
+app.get('/api/reports', requireAuth(), (_req, res) => {
   const rows = db
     .prepare(
       `
