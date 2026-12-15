@@ -723,6 +723,18 @@ app.post('/api/components/:id/blades', requireAuth(['admin']), (req:AuthedReques
     res.status(201).json({id:bladeId});
   }catch{res.status(409).json({error:'Blade registration failed; serial or active slot may already exist.'});}
 });
+app.get('/api/blades/:id/inspections', requireAuth(['admin','inspector','technician']), (req,res)=>{
+  const id=Number(req.params.id);
+  if(!Number.isSafeInteger(id)||id<=0){res.status(400).json({error:'Invalid blade ID.'});return;}
+  if(!db.prepare('SELECT id FROM blade_registry WHERE id=?').get(id)){res.status(404).json({error:'Blade not found.'});return;}
+  const rows=db.prepare(`
+    SELECT i.*,e.serial_number AS engine_serial,e.model_code AS engine_model,
+      c.component_code,c.name AS component_name,c.section AS component_section
+    FROM inspections i JOIN engines e ON e.id=i.engine_id JOIN components c ON c.id=i.component_id
+    WHERE i.blade_id=? ORDER BY i.created_at DESC,i.id DESC
+  `).all(id) as Record<string,unknown>[];
+  res.json(rows.map(mapInspectionRow));
+});
 app.patch('/api/blades/:id/serial', requireAuth(['admin']), (req:AuthedRequest,res)=>{
   const id=Number(req.params.id), serial=String(req.body?.serialNumber??'').trim().toUpperCase(), reason=String(req.body?.reason??'').trim();
   if(!Number.isSafeInteger(id)||id<=0||serial.length<3||serial.length>250||reason.length<5||reason.length>2000){res.status(400).json({error:'Valid serial and correction reason required.'});return;}
