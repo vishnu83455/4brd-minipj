@@ -587,6 +587,27 @@ app.post('/api/components', requireAuth(['admin', 'inspector']), (req: AuthedReq
 });
 
 // ---------- Administrator registry corrections ----------
+app.patch('/api/engines/:id', requireAuth(['admin']), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const serial = String(req.body?.serialNumber ?? '').trim().toUpperCase();
+  const model = String(req.body?.modelCode ?? '').trim();
+  const family = String(req.body?.engineFamily ?? '').trim();
+  const bay = String(req.body?.bayLocation ?? '').trim();
+  const reason = String(req.body?.reason ?? '').trim();
+  if (!Number.isSafeInteger(id) || id <= 0 || serial.length < 3 || [serial,model,family,bay].some(v=>!v || v.length>250) || reason.length<5 || reason.length>2000) {
+    res.status(400).json({error:'Valid engine details and correction reason required.'});return;
+  }
+  const old = db.prepare('SELECT serial_number,model_code,engine_family,bay_location FROM engines WHERE id=?').get(id);
+  if (!old) {res.status(404).json({error:'Engine not found.'});return;}
+  try {
+    db.transaction(()=>{
+      db.prepare('UPDATE engines SET serial_number=?,model_code=?,engine_family=?,bay_location=? WHERE id=?').run(serial,model,family,bay,id);
+      writeAuditLog(req.authUser!.username,'ENGINE_CORRECTED','engine',String(id),JSON.stringify({reason,before:old,after:{serial_number:serial,model_code:model,engine_family:family,bay_location:bay}}));
+    })();
+    res.json({id});
+  } catch {res.status(409).json({error:'Correction failed; check duplicate engine serial.'});}
+});
+
 app.patch('/api/components/:id', requireAuth(['admin']), (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const reason = String(req.body?.reason ?? '').trim();
