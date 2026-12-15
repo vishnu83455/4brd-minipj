@@ -134,14 +134,27 @@ export function requireAuth(allowedRoles?: UserRole[]) {
   };
 }
 
-export function writeAuditLog(
-  actor: string,
-  action: string,
-  entityType: string,
-  entityId: string,
-  details: string
-): void {
-  db.prepare(
-    'INSERT INTO audit_logs (actor, action, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(actor, action, entityType, entityId, details, new Date().toISOString());
+type AuditRow={id:number;actor:string;action:string;entity_type:string;entity_id:string;details:string;created_at:string};
+function auditHash(row:AuditRow,previous:string):string {
+  return crypto.createHash('sha256').update(JSON.stringify([previous,row.id,row.actor,row.action,row.entity_type,row.entity_id,row.details,row.created_at])).digest('hex');
+}
+export function verifyAuditIntegrity(){
+  const rows=db.prepare('SELECT a.*,c.previous_hash,c.record_hash FROM audit_logs a LEFT JOIN audit_chain c ON c.audit_id=a.id ORDER BY a.id').all() as (AuditRow & {previous_hash:string|null;record_hash:string|null})[];
+  let previous='GENESIS',checked=0,legacy=0;
+  for(const row of rows){
+    if(row.record_hash===null&&checked===0){legacy++;continue;}
+    if(row.previous_hash!==previous||row.record_hash!==auditHash(row,previous))return {valid:false,checked,legacy,failedId:row.id};
+    previous=row.record_hash;checked++;
+  }
+  return {valid:true,checked,legacy,failedId:null};
+}
+export function writeAuditLog(actor:string,action:string,entityType:string,entityId:string,details:string):void {
+  db.transaction(()=>{
+    const created_at=new Date().toISOString();
+    const result=db.prepare('INSERT INTO audit_logs (actor, action, entity_type, entity_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(actor,action,entityType,entityId,details,created_at);
+    const row:AuditRow={id:Number(result.lastInsertRowid),actor,action,entity_type:entityType,entity_id:entityId,details,created_at};
+    const last=db.prepare('SELECT record_hash FROM audit_chain ORDER BY audit_id DESC LIMIT 1').get() as {record_hash:string}|undefined;
+    const previous=last?.record_hash??'GENESIS';
+    db.prepare('INSERT INTO audit_chain(audit_id,previous_hash,record_hash) VALUES (?,?,?)').run(row.id,previous,auditHash(row,previous));
+  })();
 }
