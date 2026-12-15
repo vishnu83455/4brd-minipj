@@ -621,6 +621,7 @@ function ComponentCorrectionPanel({engines,components,token,onSaved}:{engines:En
     {component && <LifecycleControl key={component.id+':'+component.lifecycleStatus} component={component} token={token} onSaved={onSaved}/>}
     {component && <ReferenceControl key={component.id+':'+component.referenceImageUrl} component={component} token={token} onSaved={onSaved}/>}
     {component && <TransferControl key={component.id+':'+component.engineId+':'+component.lifecycleStatus} component={component} engines={engines} token={token} onSaved={onSaved}/>}
+    {component && <BladeRegistryControl key={component.id+':'+component.lifecycleStatus} component={component} token={token}/>}
     {component && <BladeCountControl key={component.id+':'+component.bladeCount+':'+component.lifecycleStatus} component={component} token={token} onSaved={onSaved}/>}
     {component && <ComponentCorrectionForm key={component.id+':'+component.componentCode+':'+component.partNumber+':'+component.name+':'+component.materialSpec+':'+component.inspectionIntervalHrs} component={component} token={token} onSaved={onSaved}/>}
   </section>;
@@ -795,6 +796,60 @@ function TransferControl({component,engines,token,onSaved}:{component:ComponentR
     {loading?<p>Loading history...</p>:historyError?<p role="alert">{historyError}</p>:history.length===0?<p>No recorded transfers.</p>:history.map(t=><div key={t.id} className="border-t border-[#223047] pt-2">
       <p>{t.source_engine_serial} → {t.destination_engine_serial}</p>
       <p>{t.transferred_at} · {t.transferred_by}</p><p>{t.reason}</p>
+    </div>)}
+  </section>;
+}
+
+interface BladeRegistryRow {
+  id:number; blade_index:number; serial_number:string; installed_at:string; installed_by:string;
+  installation_reason:string; removed_at:string|null; removed_by:string|null; removal_reason:string|null;
+}
+function BladeRegistryControl({component,token}:{component:ComponentRecord;token:string}) {
+  const [rows,setRows]=useState<BladeRegistryRow[]>([]);
+  const [slot,setSlot]=useState('1');
+  const [serial,setSerial]=useState('');
+  const [reason,setReason]=useState('');
+  const [operation,setOperation]=useState('register');
+  const [busy,setBusy]=useState(false);
+  const [loading,setLoading]=useState(true);
+  const [message,setMessage]=useState('');
+  const [revision,setRevision]=useState(0);
+  const active=rows.find(b=>b.blade_index===Number(slot)&&!b.removed_at);
+  const retired=component.lifecycleStatus==='retired';
+  useEffect(()=>{
+    let current=true;setLoading(true);
+    apiRequest<BladeRegistryRow[]>('/api/components/'+component.id+'/blades',{token}).then(data=>{if(current)setRows(data);}).catch(err=>{if(current)setMessage(err instanceof Error?err.message:'Blade registry unavailable.');}).finally(()=>{if(current)setLoading(false);});
+    return ()=>{current=false;};
+  },[component.id,token,revision]);
+  const valid=Number.isInteger(Number(slot))&&Number(slot)>=1&&Number(slot)<=component.bladeCount&&serial.trim().length>=3&&reason.trim().length>=5&&(operation==='register'?!active:!!active);
+  return <section className="space-y-3 border border-[#223047] p-3">
+    <h3 className="font-semibold">Individual blade registry</h3>
+    <p>Registered identities are separate from assembly positions. Historical slots require identity reconciliation before changes.</p>
+    <form className="space-y-2" onSubmit={async e=>{
+      e.preventDefault();if(!valid||busy||retired||loading)return;setBusy(true);setMessage('');
+      try {
+        const body={serialNumber:serial,reason,bladeIndex:Number(slot)};
+        if(operation==='register')await apiRequest('/api/components/'+component.id+'/blades',{method:'POST',token,body});
+        else if(active)await apiRequest('/api/blades/'+active.id+(operation==='correct'?'/serial':'/replacement'),{method:operation==='correct'?'PATCH':'POST',token,body});
+        setSerial('');setReason('');setMessage('Blade registry updated.');setRevision(v=>v+1);
+      }catch(err){setMessage(err instanceof Error?err.message:'Blade registry update failed.');}
+      finally{setBusy(false);}
+    }}>
+      <label>Blade position<input className="block w-full border border-[#223047] bg-[#0b1220] p-2" type="number" min={1} max={component.bladeCount} step={1} required value={slot} onChange={e=>setSlot(e.target.value)} disabled={busy}/></label>
+      <p>Current identity: {active?active.serial_number+' (ID '+active.id+')':'Unregistered'}</p>
+      <label>Operation<select className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={operation} onChange={e=>setOperation(e.target.value)} disabled={busy}>
+        <option value="register">Register blade</option><option value="correct">Correct serial</option><option value="replace">Replace blade</option>
+      </select></label>
+      <label>New serial number<input required minLength={3} maxLength={250} className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={serial} onChange={e=>setSerial(e.target.value)} disabled={busy}/></label>
+      <label>Reason<input required minLength={5} maxLength={2000} className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={reason} onChange={e=>setReason(e.target.value)} disabled={busy}/></label>
+      <button disabled={!valid||busy||retired||loading} className="border border-sky-500 p-2 text-sky-300">Save blade registry operation</button>
+      {message&&<p role="status">{message}</p>}
+    </form>
+    <h4 className="font-semibold">Blade installation history</h4>
+    {loading?<p>Loading registry...</p>:rows.length===0?<p>No registered blade identities.</p>:rows.map(b=><div key={b.id} className="border-t border-[#223047] pt-2">
+      <p>Position {b.blade_index} · {b.serial_number} · ID {b.id} · {b.removed_at?'Removed':'Installed'}</p>
+      <p>{b.installed_at} · {b.installed_by} · {b.installation_reason}</p>
+      {b.removed_at&&<p>Removed: {b.removed_at} · {b.removed_by} · {b.removal_reason}</p>}
     </div>)}
   </section>;
 }
