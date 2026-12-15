@@ -196,11 +196,22 @@ app.post('/api/auth/bootstrap-admin', (req, res) => {
   }
 });
 
+// Bound authentication work on the local workstation; restart clears this limiter.
+const loginAttempts=new Map<string,{count:number;until:number}>();
 app.post('/api/auth/login', (req, res) => {
+  const nowMs=Date.now();
+  const key=req.ip??'local';
+  for(const [address,attempt] of loginAttempts)if(attempt.until<=nowMs)loginAttempts.delete(address);
+  const attempt=loginAttempts.get(key)??{count:0,until:nowMs+5*60*1000};
+  if(attempt.count>=10||(!loginAttempts.has(key)&&loginAttempts.size>=1024)){
+    res.setHeader('Retry-After',String(Math.max(1,Math.ceil((attempt.until-nowMs)/1000))));
+    res.status(429).json({error:'Too many sign-in attempts. Try again later.'});return;
+  }
+  attempt.count++;loginAttempts.set(key,attempt);
   const username = String(req.body?.username ?? '').trim().toLowerCase();
   const password = String(req.body?.password ?? '');
 
-  if (!username || !password) {
+  if (!username || !password || username.length>128 || password.length>1024) {
     res.status(400).json({ error: 'Username and password are required.' });
     return;
   }
@@ -234,6 +245,8 @@ app.post('/api/auth/login', (req, res) => {
           created_at: now,
         };
       }
+      if(!existing.active||existing.role!=='admin'){res.status(401).json({error:'Invalid workstation credentials or inactive account.'});return;}
+      loginAttempts.delete(key);
       const session = createSession(existing.id);
       writeAuditLog(existing.username, 'USER_SIGN_IN', 'user', String(existing.id), 'Authenticated via configured environment passcode.');
       res.json({
@@ -274,6 +287,7 @@ app.post('/api/auth/login', (req, res) => {
     return;
   }
 
+  loginAttempts.delete(key);
   const session = createSession(userRow.id);
   writeAuditLog(userRow.username, 'USER_SIGN_IN', 'user', String(userRow.id), `Signed in as ${userRow.role}.`);
 
@@ -1209,7 +1223,7 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, '127.0.0.1', () => {
     console.log(`Aero-Engine QA Workstation listening on http://localhost:${PORT}`);
   });
 }
