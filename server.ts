@@ -586,6 +586,29 @@ app.post('/api/components', requireAuth(['admin', 'inspector']), (req: AuthedReq
   }
 });
 
+// ---------- Administrator registry corrections ----------
+app.patch('/api/components/:id', requireAuth(['admin']), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const reason = String(req.body?.reason ?? '').trim();
+  const componentCode = String(req.body?.componentCode ?? '').trim().toUpperCase();
+  const name = String(req.body?.name ?? '').trim();
+  const partNumber = String(req.body?.partNumber ?? '').trim().toUpperCase();
+  const materialSpec = String(req.body?.materialSpec ?? '').trim();
+  const inspectionIntervalHrs = Number(req.body?.inspectionIntervalHrs);
+  if (!Number.isSafeInteger(id) || id <= 0 || reason.length < 5 || reason.length > 2000 || [componentCode,name,partNumber,materialSpec].some(v=>!v || v.length>250) || !Number.isSafeInteger(inspectionIntervalHrs) || inspectionIntervalHrs<=0) {
+    res.status(400).json({error:'Valid registry fields and a correction reason are required.'}); return;
+  }
+  const old = db.prepare('SELECT component_code,name,part_number,material_spec,inspection_interval_hrs FROM components WHERE id=?').get(id);
+  if (!old) {res.status(404).json({error:'Component not found.'});return;}
+  try {
+    db.transaction(()=>{
+      db.prepare('UPDATE components SET component_code=?,name=?,part_number=?,material_spec=?,inspection_interval_hrs=? WHERE id=?').run(componentCode,name,partNumber,materialSpec,inspectionIntervalHrs,id);
+      writeAuditLog(req.authUser!.username,'COMPONENT_CORRECTED','component',String(id),JSON.stringify({reason,before:old,after:{component_code:componentCode,name,part_number:partNumber,material_spec:materialSpec,inspection_interval_hrs:inspectionIntervalHrs}}));
+    })();
+    res.json({id});
+  } catch {res.status(409).json({error:'Correction failed; check for duplicate component code.'});}
+});
+
 // ---------- Maintenance work orders ----------
 app.get('/api/components/:id/maintenance', requireAuth(['technician','inspector','admin']), (req, res) => {
   const id = Number(req.params.id);
