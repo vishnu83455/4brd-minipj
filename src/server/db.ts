@@ -164,6 +164,11 @@ export function initializeDatabase(): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_blade_registry_active_slot
       ON blade_registry(component_id, blade_index) WHERE removed_at IS NULL;
   `);
+  const inspectionColumns=db.prepare('PRAGMA table_info(inspections)').all() as {name:string}[];
+  if(!inspectionColumns.some(c=>c.name==='blade_id')){
+    db.exec('ALTER TABLE inspections ADD COLUMN blade_id INTEGER REFERENCES blade_registry(id) ON DELETE RESTRICT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_inspections_blade_id ON inspections(blade_id)');
   seedInitialDataIfEmpty();
 }
 
