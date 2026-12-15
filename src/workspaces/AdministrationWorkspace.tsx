@@ -619,6 +619,7 @@ function ComponentCorrectionPanel({components,token,onSaved}:{components:Compone
       {components.filter(c=>[c.componentCode,c.name,c.partNumber,c.engineSerial??''].join(' ').toLowerCase().includes(search.toLowerCase())||c.id===selected).map(c=><option key={c.id} value={c.id}>{c.componentCode} · {c.name} · {c.engineSerial}</option>)}
     </select>
     {component && <LifecycleControl key={component.id+':'+component.lifecycleStatus} component={component} token={token} onSaved={onSaved}/>}
+    {component && <ReferenceControl key={component.id+':'+component.referenceImageUrl} component={component} token={token} onSaved={onSaved}/>}
     {component && <ComponentCorrectionForm key={component.id+':'+component.componentCode+':'+component.partNumber+':'+component.name+':'+component.materialSpec+':'+component.inspectionIntervalHrs} component={component} token={token} onSaved={onSaved}/>}
   </section>;
 }
@@ -688,5 +689,38 @@ function LifecycleControl({component,token,onSaved}:{component:ComponentRecord;t
     <label>Reason<input required minLength={5} maxLength={2000} className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={reason} onChange={e=>setReason(e.target.value)}/></label>
     <button disabled={busy||reason.trim().length<5} className="border border-amber-500 p-2 text-amber-300">{retired?'Reactivate component':'Retire component'}</button>
     {error && <p role="alert">{error}</p>}
+  </form>;
+}
+
+function ReferenceControl({component,token,onSaved}:{component:ComponentRecord;token:string;onSaved:()=>void}) {
+  const [file,setFile]=useState<File|null>(null);
+  const [preview,setPreview]=useState('');
+  const [reason,setReason]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  useEffect(()=>{
+    if(!file){setPreview('');return;}
+    const url=URL.createObjectURL(file);setPreview(url);
+    return ()=>URL.revokeObjectURL(url);
+  },[file]);
+  return <form className="space-y-2 border border-[#223047] p-3" onSubmit={async e=>{
+    e.preventDefault();if(!file)return;setBusy(true);setMessage('');
+    try {
+      const dataUrl=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=()=>reject(new Error('Image read failed.'));reader.readAsDataURL(file);});
+      const upload=await apiRequest<{url:string}>('/api/uploads',{method:'POST',token,body:{dataUrl}});
+      await apiRequest('/api/components/'+component.id+'/reference',{method:'PATCH',token,body:{referenceImageUrl:upload.url,reason}});
+      setMessage('Reference saved.');setFile(null);setReason('');onSaved();
+    } catch(err){setMessage(err instanceof Error?err.message:'Reference update failed.');}
+    finally{setBusy(false);}
+  }}>
+    <h3 className="font-semibold">Local reference image</h3>
+    <div className="grid grid-cols-2 gap-2">
+      <div>Current reference<img className="h-32 w-full object-contain" src={component.referenceImageUrl} alt="Current reference"/></div>
+      {preview && <div>Proposed reference<img className="h-32 w-full object-contain" src={preview} alt="Proposed reference"/></div>}
+    </div>
+    <input aria-label="New reference image" type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={e=>{const f=e.target.files?.[0];if(f&&['image/jpeg','image/png','image/webp'].includes(f.type)&&f.size<=10*1024*1024&&f.size>=16){setFile(f);setMessage('');}else{setFile(null);setMessage('Select JPEG, PNG or WebP up to 10 MB.');}}}/>
+    <label>Replacement reason<input required minLength={5} maxLength={2000} disabled={busy} className="block w-full border border-[#223047] bg-[#0b1220] p-2" value={reason} onChange={e=>setReason(e.target.value)}/></label>
+    <button disabled={busy||!file||reason.trim().length<5} className="border border-sky-500 p-2 text-sky-300">Save new reference</button>
+    {message && <p role="status">{message}</p>}
   </form>;
 }
