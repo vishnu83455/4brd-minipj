@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Box,
@@ -84,41 +84,32 @@ export default function App() {
   const [envAdminConfigured, setEnvAdminConfigured] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
 
+  const requestGeneration = useRef(0);
   const loadWorkstationData = useCallback(async () => {
+    const generation=++requestGeneration.current;
+    const clear=()=>{setDashboard(null);setEngines([]);setComponents([]);setInspections([]);setReports([]);};
     setLoading(true);
     try {
-      const [dash, eng, comp, ins, rpts, authStatus] = await Promise.all([
-        apiRequest<DashboardPayload>('/api/dashboard'),
-        apiRequest<EngineRecord[]>('/api/engines'),
-        apiRequest<ComponentRecord[]>('/api/components'),
-        apiRequest<InspectionRecord[]>('/api/inspections'),
-        apiRequest<ReportLogRecord[]>('/api/reports'),
-        apiRequest<{
-          authenticated: boolean;
-          user: AuthUser | null;
-          needsAdminSetup: boolean;
-          envAdminConfigured: boolean;
-        }>('/api/auth/status', { token: authToken }),
+      const status=await apiRequest<{authenticated:boolean;user:AuthUser|null;needsAdminSetup:boolean;envAdminConfigured:boolean}>('/api/auth/status',{token:authToken});
+      if(generation!==requestGeneration.current)return;
+      setNeedsAdminSetup(status.needsAdminSetup);setEnvAdminConfigured(status.envAdminConfigured);
+      if(!authToken||!status.authenticated){clear();setAuthToken(null);setAuthUser(null);return;}
+      const [dash,eng,comp,ins,rpts]=await Promise.all([
+        apiRequest<DashboardPayload>('/api/dashboard',{token:authToken}),
+        apiRequest<EngineRecord[]>('/api/engines',{token:authToken}),
+        apiRequest<ComponentRecord[]>('/api/components',{token:authToken}),
+        apiRequest<InspectionRecord[]>('/api/inspections',{token:authToken}),
+        apiRequest<ReportLogRecord[]>('/api/reports',{token:authToken})
       ]);
-      setDashboard(dash);
-      setEngines(eng);
-      setComponents(comp);
-      setInspections(ins);
-      setReports(rpts);
-      setNeedsAdminSetup(authStatus.needsAdminSetup);
-      setEnvAdminConfigured(authStatus.envAdminConfigured);
-      if (authToken && !authStatus.authenticated) {
-        setAuthToken(null);
-        setAuthUser(null);
-      }
+      if(generation!==requestGeneration.current)return;
+      setDashboard(dash);setEngines(eng);setComponents(comp);setInspections(ins);setReports(rpts);
+    } catch(e) {
+      if(generation===requestGeneration.current){clear();console.error('Workstation data unavailable',e);}
     } finally {
-      setLoading(false);
+      if(generation===requestGeneration.current)setLoading(false);
     }
-  }, [authToken]);
-
-  useEffect(() => {
-    loadWorkstationData();
-  }, [loadWorkstationData]);
+  },[authToken]);
+  useEffect(()=>{void loadWorkstationData();return ()=>{requestGeneration.current++;};},[loadWorkstationData]);
 
   // Probe local camera availability safely without prompting permission on page load
   useEffect(() => {
@@ -136,6 +127,8 @@ export default function App() {
   }, []);
 
   const handleSignOut = async () => {
+    requestGeneration.current++;
+    setDashboard(null);setEngines([]);setComponents([]);setInspections([]);setReports([]);
     if (authToken) {
       try {
         await apiRequest('/api/auth/logout', { method: 'POST', token: authToken });
