@@ -31,12 +31,17 @@ export function hasAdminConfigured(): boolean {
   return row.count > 0;
 }
 
+// Store only a digest of new bearer tokens. Legacy plaintext sessions are invalidated.
+function sessionDigest(token:string):string {
+  return 'sha256:'+crypto.createHash('sha256').update(token).digest('hex');
+}
 export function createSession(userId: number): { token: string; expiresAt: string } {
   const token = crypto.randomBytes(32).toString('hex');
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_TTL_HOURS * 3600 * 1000);
+  db.prepare('DELETE FROM sessions WHERE expires_at <= ? OR token NOT LIKE ?').run(now.toISOString(),'sha256:%');
   db.prepare('INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)').run(
-    token,
+    sessionDigest(token),
     userId,
     expires.toISOString(),
     now.toISOString()
@@ -45,7 +50,7 @@ export function createSession(userId: number): { token: string; expiresAt: strin
 }
 
 export function deleteSession(token: string): void {
-  db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  db.prepare('DELETE FROM sessions WHERE token = ?').run(sessionDigest(token));
 }
 
 export function getUserBySessionToken(token: string): AuthUser | null {
@@ -58,7 +63,7 @@ export function getUserBySessionToken(token: string): AuthUser | null {
       WHERE s.token = ?
       `
     )
-    .get(token) as
+    .get(sessionDigest(token)) as
     | {
         id: number;
         username: string;
@@ -102,7 +107,7 @@ export function extractBearerToken(req: Request): string | null {
     return null;
   }
   const token = authHeader.slice(7).trim();
-  return token.length > 0 ? token : null;
+  return /^[a-f0-9]{64}$/.test(token) ? token : null;
 }
 
 export function requireAuth(allowedRoles?: UserRole[]) {
