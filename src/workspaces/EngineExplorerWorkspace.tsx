@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { apiRequest } from '../utils/api';
 import { ArrowRight, Layers, ShieldAlert } from 'lucide-react';
 import { Engine3DViewport } from '../components/Engine3DViewport';
 import { Engine2DSchematic } from '../components/Engine2DSchematic';
@@ -8,6 +9,8 @@ interface EngineExplorerWorkspaceProps {
   engines: EngineRecord[];
   components: ComponentRecord[];
   inspections?: InspectionRecord[];
+  authToken?: string | null;
+  canManageMaintenance?: boolean;
   onOpenInInspectionStudio: (engineId: number, componentId: number) => void;
 }
 
@@ -63,6 +66,8 @@ export function EngineExplorerWorkspace({
   engines,
   components,
   inspections = [],
+  authToken = null,
+  canManageMaintenance = false,
   onOpenInInspectionStudio,
 }: EngineExplorerWorkspaceProps) {
   const [selectedEngineId, setSelectedEngineId] = useState<number>(engines[0]?.id ?? 1);
@@ -309,9 +314,67 @@ export function EngineExplorerWorkspace({
               ))}
             </div>
           )}
-          <p className="mt-3 text-slate-400">Installation and maintenance event history are not yet recorded by this module.</p>
+          <p className="mt-3 text-slate-400">Installation history is not yet recorded.</p>
+          <MaintenancePanel key={selectedComponent.id + ":" + (authToken ?? "")} componentId={selectedComponent.id} token={authToken} canManage={canManageMaintenance} />
         </section>
       )}
     </div>
   );
+}
+
+type MaintenanceOrder = { id:number; work_order:string; kind:string; description:string; due_date:string; status:string; created_by:string; closed_by:string|null; closure_notes:string|null };
+function MaintenancePanel({componentId,token,canManage}:{componentId:number;token:string|null;canManage:boolean}) {
+  const [orders,setOrders] = useState<MaintenanceOrder[]>([]);
+  const [error,setError] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [revision,setRevision] = useState(0);
+  const [workOrder,setWorkOrder] = useState('');
+  const [kind,setKind] = useState('inspection');
+  const [description,setDescription] = useState('');
+  const [dueDate,setDueDate] = useState('');
+  const [notes,setNotes] = useState<Record<number,string>>({});
+  const [loading,setLoading] = useState(true);
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    setLoading(true);
+    apiRequest<MaintenanceOrder[]>('/api/components/'+componentId+'/maintenance',{token})
+      .then(data => {if(active) setOrders(data);})
+      .catch(err => {if(active) setError(String(err.message ?? err));})
+      .finally(() => {if(active) setLoading(false);});
+    return () => {active=false;};
+  },[componentId,token,revision]);
+  async function save(url:string,method:'POST'|'PATCH',body:unknown) {
+    setBusy(true); setError('');
+    try {await apiRequest(url,{token,method,body}); setRevision(v=>v+1); return true;}
+    catch(err){setError(err instanceof Error?err.message:'Request failed');return false;}
+    finally{setBusy(false);}
+  }
+  const field = 'border border-[#223047] bg-[#0b1220] p-2 text-slate-100';
+  const today = new Date();
+  const localDate = new Date(today.getTime()-today.getTimezoneOffset()*60000).toISOString().slice(0,10);
+  return <section className="mt-4 space-y-3 border-t border-[#223047] pt-4">
+    <h3 className="text-sm font-semibold">Maintenance work orders</h3>
+    <p className="text-slate-400">Completion records work performed; it does not certify serviceability.</p>
+    {!token ? <p>Sign in to access maintenance history.</p> : <>
+      {error && <p role="alert" className="text-red-400">{error}</p>}
+      {canManage && <form className="grid gap-2 sm:grid-cols-2" onSubmit={async e=>{e.preventDefault();if(await save('/api/components/'+componentId+'/maintenance','POST',{workOrder,kind,description,dueDate})){setWorkOrder('');setDescription('');setDueDate('');}}}>
+        <label>Work order<input className={field+' block w-full'} required maxLength={80} value={workOrder} onChange={e=>setWorkOrder(e.target.value)}/></label>
+        <label>Activity<select className={field+' block w-full'} value={kind} onChange={e=>setKind(e.target.value)}>{['inspection','repair','replacement','service'].map(k=><option key={k}>{k}</option>)}</select></label>
+        <label>Due date<input className={field+' block w-full'} type="date" required value={dueDate} onChange={e=>setDueDate(e.target.value)}/></label>
+        <label>Description<input className={field+' block w-full'} required minLength={5} maxLength={2000} value={description} onChange={e=>setDescription(e.target.value)}/></label>
+        <button disabled={busy} className="border border-sky-500 p-2 text-sky-300">Schedule work order</button>
+      </form>}
+      {loading ? <p>Loading maintenance history...</p> : orders.length===0 ? <p>No maintenance orders returned.</p> : orders.map(o=><article key={o.id} className="space-y-2 border border-[#223047] p-3">
+        <strong>{o.work_order} · {o.kind}</strong>
+        <p>{o.status} · Due {o.due_date} {o.status==='scheduled' && o.due_date<localDate && <span className="text-amber-400">OVERDUE</span>}</p>
+        <p className="break-words">{o.description}</p><p>Created by {o.created_by}</p>
+        {o.closed_by && <p>Closed by {o.closed_by}: {o.closure_notes}</p>}
+        {canManage && o.status==='scheduled' && <div className="flex flex-wrap gap-2">
+          <input aria-label="Closure notes" placeholder="Closure notes" className={field} value={notes[o.id]??''} onChange={e=>setNotes(n=>({...n,[o.id]:e.target.value}))}/>
+          {['completed','cancelled'].map(status=><button key={status} disabled={busy||(notes[o.id]??'').trim().length<5} className="border border-[#223047] p-2" onClick={()=>void save('/api/maintenance/'+o.id,'PATCH',{status,notes:notes[o.id]})}>{status==='completed'?'Complete':'Cancel order'}</button>)}
+        </div>}
+      </article>)}
+    </>}
+  </section>;
 }
