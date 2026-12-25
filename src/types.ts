@@ -70,7 +70,22 @@ export interface ComponentRecord {
   lastInspectedAt?: string | null;
 }
 
+export interface ImageQualityLimits {
+  minWidth: number;
+  minHeight: number;
+  minSharpnessVariance: number;
+  minBrightness: number;
+  maxBrightness: number;
+  minContrastStdDev: number;
+  maxGlarePercent: number;
+  maxUnderexposedPercent: number;
+}
+
 export interface ImageQualityMetrics {
+  qualityProfile?: 'optical-v2';
+  sampleWidth?: number;
+  sampleHeight?: number;
+  limits?: ImageQualityLimits;
   width: number;
   height: number;
   sharpnessVariance: number;
@@ -85,6 +100,7 @@ export interface ImageQualityMetrics {
     brightnessOk: boolean;
     contrastOk: boolean;
     glareOk: boolean;
+    underexposureOk?: boolean;
   };
   notes: string[];
 }
@@ -137,6 +153,9 @@ export interface InspectionMetadata {
   cameraStationId: string;
   workOrderRef: string;
   technicianNotes: string;
+  referenceQuality?: ImageQualityMetrics;
+  qualityWarningAcknowledged?: boolean;
+  qualityWarningReason?: string;
 }
 
 export interface InspectionRecord {
