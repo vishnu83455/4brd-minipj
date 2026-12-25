@@ -36,6 +36,8 @@ import type {
   InspectionRecord,
   ReportLogRecord,
   WorkspaceId,
+  HealthMonitorState,
+  WorkstationHealth,
 } from './types';
 
 interface NavItem {
@@ -74,6 +76,49 @@ export default function App() {
   const [studioBladeIndex, setStudioBladeIndex] = useState<number | null>(null);
   const [focusedInspectionId, setFocusedInspectionId] = useState<number | null>(null);
 
+  // Independent, local-only heartbeat. A failed request never reports a cached
+  // healthy result as current. HTTP 503 still carries individual check results.
+  const [health, setHealth] = useState<HealthMonitorState>({
+    status: 'checking', snapshot: null, checkedAt: null,
+  });
+  useEffect(() => {
+    let stopped = false;
+    let nextPoll: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | undefined;
+    const poll = async () => {
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller?.abort(), 8000);
+      try {
+        const response = await fetch('/api/health', {
+          signal: controller.signal, cache: 'no-store',
+        });
+        if (!response.ok && response.status !== 503) throw new Error('Health request failed');
+        const snapshot = await response.json() as WorkstationHealth;
+        if (snapshot.serverStatus !== 'online' ||
+            typeof snapshot.databaseConnected !== 'boolean' ||
+            typeof snapshot.evidenceStorageAccessible !== 'boolean' ||
+            typeof snapshot.serverTimestamp !== 'string' ||
+            !Number.isFinite(snapshot.port) || !Number.isFinite(snapshot.uptimeSeconds)) {
+          throw new Error('Invalid health response');
+        }
+        if (!stopped) setHealth({ status: 'reachable', snapshot, checkedAt: new Date().toISOString() });
+      } catch {
+        if (!stopped) setHealth((previous) => ({
+          status: 'unreachable', snapshot: previous.snapshot, checkedAt: new Date().toISOString(),
+        }));
+      } finally {
+        clearTimeout(timeout);
+        if (!stopped) nextPoll = setTimeout(poll, 15000);
+      }
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      clearTimeout(nextPoll);
+      controller?.abort();
+    };
+  }, []);
+
   // Hardware camera probe
   const [cameraStatus, setCameraStatus] = useState<'available' | 'unavailable' | 'checking'>('checking');
 
@@ -111,19 +156,33 @@ export default function App() {
   },[authToken]);
   useEffect(()=>{void loadWorkstationData();return ()=>{requestGeneration.current++;};},[loadWorkstationData]);
 
-  // Probe local camera availability safely without prompting permission on page load
+  // Detect camera changes without requesting capture permission.
   useEffect(() => {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    const media = navigator.mediaDevices;
+    if (!media?.enumerateDevices) {
       setCameraStatus('unavailable');
       return;
     }
-    navigator.mediaDevices
-      .enumerateDevices()
-      .then((devices) => {
-        const hasVideo = devices.some((d) => d.kind === 'videoinput');
-        setCameraStatus(hasVideo ? 'available' : 'unavailable');
-      })
-      .catch(() => setCameraStatus('unavailable'));
+    let generation = 0;
+    let stopped = false;
+    const probe = async () => {
+      const current = ++generation;
+      setCameraStatus('checking');
+      try {
+        const devices = await media.enumerateDevices();
+        if (!stopped && current === generation) {
+          setCameraStatus(devices.some((device) => device.kind === 'videoinput') ? 'available' : 'unavailable');
+        }
+      } catch {
+        if (!stopped && current === generation) setCameraStatus('unavailable');
+      }
+    };
+    void probe();
+    media.addEventListener('devicechange', probe);
+    return () => {
+      stopped = true;
+      media.removeEventListener('devicechange', probe);
+    };
   }, []);
 
   const handleSignOut = async () => {
@@ -186,8 +245,8 @@ export default function App() {
           <div className="hidden items-center gap-3 font-mono text-[11px] text-slate-300 xl:flex">
             <span className="text-sky-400">OFFLINE LOCAL MODE</span>
             <span className="text-slate-600">|</span>
-            <span className={dashboard?.systemStatus.databaseConnected ? 'text-emerald-400' : 'text-amber-400'}>
-              SQLITE: {dashboard?.systemStatus.databaseConnected ? 'CONNECTED' : 'SYNCING'}
+            <span className={health.status === 'reachable' && health.snapshot?.databaseConnected ? 'text-emerald-400' : 'text-amber-400'}>
+              SQLITE: {health.status === 'checking' ? 'CHECKING' : health.status === 'unreachable' ? 'UNKNOWN' : health.snapshot?.databaseConnected ? 'CONNECTED' : 'UNAVAILABLE'}
             </span>
           </div>
 
@@ -270,6 +329,7 @@ export default function App() {
           {activeWorkspace === 'overview' && (
             <OverviewWorkspace
               dashboard={dashboard}
+              health={health}
               cameraStatus={cameraStatus}
               loading={loading}
               onRefresh={loadWorkstationData}
