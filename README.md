@@ -126,6 +126,20 @@ The app is intended for local offline operation. Cross-platform packaging, start
 - The database, backups and archived evidence are local; no external inspection APIs are intended.
 - Development precedes the final integrated validation phase. Run a fresh build and verify offline behavior, seeded and real sample workflows, permissions, backup and restore, and PDF rendering before demonstration.
 
+## Module 12: Integration handoff
+
+The workstation now includes a shared same-origin API client, request timeout and error handling, authenticated data gating, session-expiry/revocation handling, workspace recovery UI, consistent password requirements and navigation identity protection. Loopback host restrictions apply to development and production; the production server also applies restrictive browser resource and framing policies. Use the direct local URL rather than an externally hosted preview. A failed sign-out network request may leave the server session valid until expiration or revocation; local protected UI is cleared immediately. Workspace recovery or failed data reload may discard unsaved draft captures.
+
+**Final validation is still pending.** The prepared core tests and [acceptance test plan](docs/ACCEPTANCE_TEST_PLAN.md) are not execution results. After approval to begin testing, run the documented sequence with a disposable data root:
+
+```sh
+npm run lint
+npm run test:core
+npm run build
+```
+
+Then perform the manual, security, offline, recovery and cardboard evaluation cases in the acceptance plan. Neither source implementation nor a passing unit suite constitutes certification or evidence of real-engine inspection performance.
+
 ## License
 
 No license has been specified. Reuse and distribution remain subject to the repository owner's decision.

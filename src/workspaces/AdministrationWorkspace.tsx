@@ -538,7 +538,9 @@ export function AdministrationWorkspace({
               <input
                 type="password"
                 required
-                minLength={8}
+                minLength={15}
+                maxLength={1024}
+                autoComplete="new-password"
                 aria-label="New account password"
                 placeholder="Initial Password (min 8 chars)"
                 value={newPassword}

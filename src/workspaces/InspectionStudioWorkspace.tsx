@@ -77,8 +77,9 @@ export function InspectionStudioWorkspace({
     [components, selectedComponentId, initialComponent]
   );
 
-  const [serialNumber, setSerialNumber] = useState<string>('HPT1-B042');
-  const [bladeIndex, setBladeIndex] = useState<number>(preselectedBladeIndex ?? 14);
+  const initialSlot = Math.min(Math.max(1, preselectedBladeIndex ?? 14), initialComponent?.bladeCount ?? 1);
+  const [serialNumber, setSerialNumber] = useState<string>(() => initialComponent ? initialComponent.componentCode.split('-').slice(0,2).join('') + '-B' + String(initialSlot).padStart(3,'0') : '');
+  const [bladeIndex, setBladeIndex] = useState<number>(initialSlot);
   const [registry,setRegistry]=useState<{componentId:number;token:string;rows:{id:number;blade_index:number;serial_number:string;removed_at:string|null}[]}|null>(null);
   const [registryError,setRegistryError]=useState('');
   const registryComponentId=selectedComponent?.id;
@@ -167,20 +168,8 @@ export function InspectionStudioWorkspace({
 
   useEffect(() => { setSavedRecord(null); setSaveError(null); }, [sessionScope]);
 
-  // Sync when preselected component changes from Engine Explorer or Coverage Map
-  useEffect(() => {
-    if (preselectedComponentId) {
-      const comp = components.find((c) => c.id === preselectedComponentId);
-      if (comp) {
-        setSelectedComponentId(comp.id);
-        setReferenceImageUrl(comp.referenceImageUrl);
-        const prefix = comp.componentCode.split('-').slice(0, 2).join('');
-        const slot = preselectedBladeIndex ?? 14;
-        setBladeIndex(slot);
-        setSerialNumber(`${prefix}-B${String(slot).padStart(3, '0')}`);
-      }
-    }
-  }, [preselectedComponentId, preselectedBladeIndex, components]);
+  // The application remounts this workspace on explicit navigation to a different component/slot.
+  // Ordinary registry/dashboard refreshes must never overwrite the identity of an in-progress photo set.
 
   // Each result is bound to the exact reference/capture pair and revision.
   // Out-of-order or unmounted requests cannot overwrite newer analysis.
@@ -221,7 +210,9 @@ export function InspectionStudioWorkspace({
     if (comp) {
       setReferenceImageUrl(comp.referenceImageUrl);
       const prefix = comp.componentCode.split('-').slice(0, 2).join('');
-      setSerialNumber(`${prefix}-B${String(bladeIndex).padStart(3, '0')}`);
+      const slot = Math.min(Math.max(1, bladeIndex), comp.bladeCount);
+      setBladeIndex(slot);
+      setSerialNumber(`${prefix}-B${String(slot).padStart(3, '0')}`);
     }
     setSavedRecord(null);
   };
@@ -239,6 +230,10 @@ export function InspectionStudioWorkspace({
     }
     if (!selectedComponent) {
       setSaveError('Select a registered engine component first.');
+      return;
+    }
+    if (selectedComponent.lifecycleStatus === 'retired' || !Number.isSafeInteger(bladeIndex) || bladeIndex < 1 || bladeIndex > selectedComponent.bladeCount) {
+      setSaveError('Choose an active component and valid blade slot before saving.');
       return;
     }
     if (!registryReady) {
@@ -375,7 +370,7 @@ export function InspectionStudioWorkspace({
             >
               {components.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.engineSerial} · {c.name} ({c.componentCode})
+                  {c.engineSerial} · {c.name} ({c.componentCode}){c.lifecycleStatus === 'retired' ? ' — retired' : ''}
                 </option>
               ))}
             </select>
@@ -409,7 +404,7 @@ export function InspectionStudioWorkspace({
                 min={1}
                 max={selectedComponent?.bladeCount ?? 64}
                 value={bladeIndex}
-                onChange={(e) => setBladeIndex(Math.max(1, Number(e.target.value)))}
+                onChange={(e) => setBladeIndex(Math.min(selectedComponent?.bladeCount ?? 64, Math.max(1, Math.trunc(Number(e.target.value) || 1))))}
                 className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
               />
             </div>

@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type ErrorRequestHandler } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -56,22 +56,53 @@ import type {
   WorkstationHealth,
 } from './src/types';
 
+const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
+if (!Number.isSafeInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error('PORT must be an integer between 1 and 65535.');
+const configuredPasscode = (process.env.ADMIN_PASSCODE ?? '').trim();
+if (configuredPasscode && (configuredPasscode.length < 15 || configuredPasscode.length > 1024)) throw new Error('ADMIN_PASSCODE must contain 15 to 1024 characters or be unset.');
+
 initializeDatabase();
-
 const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+app.disable('x-powered-by');
+const production = process.env.NODE_ENV === 'production';
+const localHosts = new Set(['localhost:' + PORT, '127.0.0.1:' + PORT, 'localhost', '127.0.0.1']);
 
-const standardJson = express.json({ limit: '15mb' });
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  if (production) {
+    // Restrict the packaged workstation to loopback origins; deny DNS rebinding and remote embedding.
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
+    res.setHeader('X-Frame-Options', 'DENY');
+  }
+  if (!localHosts.has((req.headers.host ?? '').toLowerCase())) {
+    res.status(403).json({error:'Only the local workstation host is permitted.'}); return;
+  }
+  const requestPath = req.path.toLowerCase();
+  if (requestPath === '/api' || requestPath.startsWith('/api/')) {
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+    const origin = req.get('origin');
+    const site = req.get('sec-fetch-site');
+    if (site && site !== 'same-origin' && site !== 'none') {
+      res.status(403).json({error:'Cross-origin API requests are not permitted.'}); return;
+    }
+    if (origin) {
+      try {
+        const parsed = new URL(origin);
+        if (parsed.host.toLowerCase() !== (req.headers.host ?? '').toLowerCase() ||
+            (production ? parsed.protocol !== 'http:' : !['http:','https:'].includes(parsed.protocol))) throw new Error('Origin mismatch');
+      } catch { res.status(403).json({error:'Origin is not the local workstation.'}); return; }
+    }
+  }
+  next();
+});
+
+const standardJson = express.json({ limit: '15mb', strict: true });
 app.use((req, res, next) => {
   if (req.method === 'POST' && /^\/api\/inspections\/?$/.test(req.path)) { next(); return; }
   standardJson(req, res, next);
-});
-
-// Security headers suitable for embedded preview and offline workstation
-app.use((_req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  next();
 });
 
 const VALID_SECTIONS: EngineSectionId[] = ['fan', 'lpc', 'hpc', 'combustor', 'hpt', 'lpt', 'exhaust'];
@@ -1855,6 +1886,20 @@ app.get('/api/audit-logs', requireAuth(['admin', 'inspector']), (_req, res) => {
     }))
   );
 });
+
+// Keep unknown API routes out of Vite/SPA HTML fallback.
+app.use('/api', (_req, res) => { res.status(404).json({error:'Local API route not found.'}); });
+const apiErrorHandler: ErrorRequestHandler = (error, req, res, next) => {
+  if (res.headersSent) { next(error); return; }
+  const requestId = crypto.randomUUID();
+  const status = error?.type === 'entity.too.large' ? 413 : error?.type === 'entity.parse.failed' ? 400 :
+    error?.status === 400 ? 400 : 500;
+  const message = status === 413 ? 'Request exceeds the local evidence size limit.' : status === 400 ? 'Invalid JSON request.' : 'Unexpected local workstation error. Check saved records before retrying a write.';
+  // Do not return stacks, database paths, request bodies, tokens or credentials to clients.
+  if (status === 500) console.error('Local request failed', {requestId, method:req.method, errorType:error?.name ?? 'Unknown'});
+  res.status(status).json({error:message,requestId});
+};
+app.use(apiErrorHandler);
 
 // ---------- Vite Dev / Production Static Serving ----------
 

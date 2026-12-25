@@ -13,7 +13,7 @@ if(!rel||(!rel.startsWith('..'+path.sep)&&rel!=='..'&&!path.isAbsolute(rel)))thr
 if(fs.existsSync(dest))throw new Error('Package destination already exists.');
 const version=process.versions.node.split('.').map(Number);
 if(version[0]<22||(version[0]===22&&version[1]<12))throw new Error('Node.js 22.12 or later required.');
-for(const name of ['node_modules','src','scripts','server.ts','README.md','package.json','package-lock.json','.env.example']){
+for(const name of ['node_modules','src','scripts','tests','docs','server.ts','README.md','package.json','package-lock.json','tsconfig.json','.env.example']){
   if(!fs.existsSync(path.join(root,name)))throw new Error('Missing required package input: '+name);
 }
 // Native SQLite must be installed for the packaging host. This is a package
@@ -26,7 +26,7 @@ fs.mkdirSync(path.dirname(dest),{recursive:true});
 const stage=fs.mkdtempSync(path.join(path.dirname(dest),'.aeroqa-package-'));
 try{
   // Explicit allowlist: never package local data, credentials, .git, or backups.
-  for(const name of ['dist','src','scripts','server.ts','README.md','package.json','package-lock.json','.env.example']){
+  for(const name of ['dist','src','scripts','tests','docs','server.ts','README.md','package.json','package-lock.json','tsconfig.json','.env.example']){
     fs.cpSync(path.join(root,name),path.join(stage,name),{recursive:true,errorOnExist:true,force:false,verbatimSymlinks:true});
   }
   fs.cpSync(path.resolve('node_modules'),path.join(stage,'node_modules'),{recursive:true,errorOnExist:true,force:false,verbatimSymlinks:true});

@@ -12,7 +12,8 @@
     "lint": "tsc --noEmit",
     "data:maintenance": "tsx scripts/data-maintenance.ts",
     "start:offline": "tsx scripts/start-offline.ts",
-    "package:offline": "tsx scripts/package-offline.ts"
+    "package:offline": "tsx scripts/package-offline.ts",
+    "test:core": "tsx --test tests/core.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

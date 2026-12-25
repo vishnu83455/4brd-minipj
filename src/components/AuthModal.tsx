@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Lock, ShieldCheck, X } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import type { AuthUser } from '../types';
@@ -8,7 +8,7 @@ interface AuthModalProps {
   needsAdminSetup: boolean;
   envAdminConfigured: boolean;
   onClose: () => void;
-  onAuthenticated: (token: string, user: AuthUser) => void;
+  onAuthenticated: (token: string, user: AuthUser, expiresAt: string) => void;
 }
 
 export function AuthModal({
@@ -25,7 +25,24 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const dialog = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) { setPassword(''); setError(null); return; }
+    const previous = document.activeElement;
+    const id = requestAnimationFrame(() => dialog.current?.querySelector<HTMLInputElement>('#auth-username')?.focus());
+    return () => { cancelAnimationFrame(id); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, [open]);
   if (!open) return null;
+
+  const handleDialogKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape' && !submitting) { event.preventDefault(); onClose(); }
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]') ?? []);
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length-1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -33,17 +50,17 @@ export function AuthModal({
     setSubmitting(true);
     try {
       if (needsAdminSetup) {
-        const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/bootstrap-admin', {
+        const res = await apiRequest<{ token: string; user: AuthUser; expiresAt: string }>('/api/auth/bootstrap-admin', {
           method: 'POST',
           body: { username, fullName, badgeNumber, password },
         });
-        onAuthenticated(res.token, res.user);
+        onAuthenticated(res.token, res.user, res.expiresAt);
       } else {
-        const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
+        const res = await apiRequest<{ token: string; user: AuthUser; expiresAt: string }>('/api/auth/login', {
           method: 'POST',
           body: { username, password },
         });
-        onAuthenticated(res.token, res.user);
+        onAuthenticated(res.token, res.user, res.expiresAt);
       }
       setPassword('');
       onClose();
@@ -57,6 +74,8 @@ export function AuthModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      ref={dialog}
+      onKeyDown={handleDialogKey}
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
@@ -78,6 +97,7 @@ export function AuthModal({
           <button
             type="button"
             onClick={onClose}
+            disabled={submitting}
             aria-label="Close authentication dialog"
             className="p-1 text-slate-400 hover:text-white"
           >
@@ -101,6 +121,8 @@ export function AuthModal({
             <input
               id="auth-username"
               type="text"
+              autoComplete="username"
+              maxLength={needsAdminSetup ? 32 : 128}
               required
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -118,6 +140,7 @@ export function AuthModal({
                 <input
                   id="auth-fullname"
                   type="text"
+                  maxLength={80}
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
@@ -132,6 +155,7 @@ export function AuthModal({
                 <input
                   id="auth-badge"
                   type="text"
+                  maxLength={32}
                   required
                   value={badgeNumber}
                   onChange={(e) => setBadgeNumber(e.target.value)}
@@ -144,13 +168,15 @@ export function AuthModal({
 
           <div>
             <label htmlFor="auth-password" className="mb-1 block text-xs font-medium text-slate-300">
-              Password {needsAdminSetup ? '(min 8 characters)' : ''}
+              Password {needsAdminSetup ? '(min 15 characters)' : ''}
             </label>
             <input
               id="auth-password"
               type="password"
               required
-              minLength={needsAdminSetup ? 8 : 1}
+              minLength={needsAdminSetup ? 15 : 1}
+              maxLength={1024}
+              autoComplete={needsAdminSetup ? 'new-password' : 'current-password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Enter local workstation password"
@@ -159,7 +185,7 @@ export function AuthModal({
           </div>
 
           {error && (
-            <div className="border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            <div role="alert" className="border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
               {error}
             </div>
           )}
@@ -168,6 +194,7 @@ export function AuthModal({
             <button
               type="button"
               onClick={onClose}
+            disabled={submitting}
               className="border border-[#223047] bg-[#151f30] px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
             >
               Cancel

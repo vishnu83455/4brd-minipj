@@ -16,7 +16,8 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { apiRequest } from './utils/api';
+import { apiRequest, subscribeUnauthorized } from './utils/api';
+import { WorkspaceErrorBoundary } from './components/WorkspaceErrorBoundary';
 import { AuthModal } from './components/AuthModal';
 import { OverviewWorkspace } from './workspaces/OverviewWorkspace';
 import { EngineExplorerWorkspace } from './workspaces/EngineExplorerWorkspace';
@@ -70,6 +71,9 @@ export default function App() {
   const [inspections, setInspections] = useState<InspectionRecord[]>([]);
   const [reports, setReports] = useState<ReportLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
 
   // Cross-workspace navigation context
   const [explorerComponentId, setExplorerComponentId] = useState<number | null>(null);
@@ -129,33 +133,87 @@ export default function App() {
   const [needsAdminSetup, setNeedsAdminSetup] = useState<boolean>(false);
   const [envAdminConfigured, setEnvAdminConfigured] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<string | null>(null);
+  const activeToken = useRef<string | null>(null);
 
   const requestGeneration = useRef(0);
+  const clearData = useCallback(() => {
+    setDashboard(null); setEngines([]); setComponents([]); setInspections([]); setReports([]);
+  }, []);
+  const clearSession = useCallback((notice: string | null) => {
+    activeToken.current = null;
+    requestGeneration.current++;
+    clearData();
+    setAuthToken(null); setAuthUser(null); setSessionExpiresAt(null);
+    setFocusedInspectionId(null); setExplorerComponentId(null);
+    setStudioComponentId(null); setStudioBladeIndex(null);
+    setActiveWorkspace('overview'); setMobileMenuOpen(false); setAuthModalOpen(false);
+    setSessionNotice(notice); setDataError(null); setLoading(false);
+  }, [clearData]);
+
+  useEffect(() => subscribeUnauthorized(token => {
+    if (activeToken.current === token) clearSession('Session expired or was revoked. Sign in again to access inspection records.');
+  }), [clearSession]);
+
+  // Enforce the server-issued expiry even if there are no user requests.
+  useEffect(() => {
+    if (!authToken || !sessionExpiresAt) return;
+    const milliseconds = Date.parse(sessionExpiresAt) - Date.now();
+    if (!Number.isFinite(milliseconds)) return;
+    const timer = setTimeout(() => {
+      if (activeToken.current === authToken) clearSession('Session expired. Sign in again.');
+    }, Math.max(0, milliseconds));
+    return () => clearTimeout(timer);
+  }, [authToken, sessionExpiresAt, clearSession]);
+
+  // Detect revoked sessions while the workstation is idle without reloading drafts.
+  useEffect(() => {
+    if (!authToken) return;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const status = await apiRequest<{authenticated:boolean;user:AuthUser|null}>('/api/auth/status', {token:authToken,timeoutMs:8000});
+        if (stopped || activeToken.current !== authToken) return;
+        if (!status.authenticated || !status.user) clearSession('Session revoked. Sign in again.');
+        else setAuthUser(previous => previous?.role === status.user?.role && previous?.id === status.user?.id ? previous : status.user);
+      } catch { /* independent health indicator surfaces workstation connection loss */ }
+    };
+    const timer = setInterval(() => { void poll(); }, 60000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [authToken, clearSession]);
+
   const loadWorkstationData = useCallback(async () => {
-    const generation=++requestGeneration.current;
-    const clear=()=>{setDashboard(null);setEngines([]);setComponents([]);setInspections([]);setReports([]);};
+    if (authToken !== activeToken.current) return;
+    const generation = ++requestGeneration.current;
+    const current = () => generation === requestGeneration.current && activeToken.current === authToken;
     setLoading(true);
+    setDataError(null);
     try {
-      const status=await apiRequest<{authenticated:boolean;user:AuthUser|null;needsAdminSetup:boolean;envAdminConfigured:boolean}>('/api/auth/status',{token:authToken});
-      if(generation!==requestGeneration.current)return;
-      setNeedsAdminSetup(status.needsAdminSetup);setEnvAdminConfigured(status.envAdminConfigured);
-      if(!authToken||!status.authenticated){clear();setAuthToken(null);setAuthUser(null);return;}
-      const [dash,eng,comp,ins,rpts]=await Promise.all([
+      const status = await apiRequest<{authenticated:boolean;user:AuthUser|null;needsAdminSetup:boolean;envAdminConfigured:boolean}>('/api/auth/status',{token:authToken,timeoutMs:15000});
+      if (!current()) return;
+      setNeedsAdminSetup(status.needsAdminSetup); setEnvAdminConfigured(status.envAdminConfigured);
+      if (!authToken) { clearData(); return; }
+      if (!status.authenticated || !status.user) { clearSession('Session expired or was revoked. Sign in again.'); return; }
+      setAuthUser(status.user);
+      const [dash,eng,comp,ins,rpts] = await Promise.all([
         apiRequest<DashboardPayload>('/api/dashboard',{token:authToken}),
         apiRequest<EngineRecord[]>('/api/engines',{token:authToken}),
         apiRequest<ComponentRecord[]>('/api/components',{token:authToken}),
         apiRequest<InspectionRecord[]>('/api/inspections',{token:authToken}),
         apiRequest<ReportLogRecord[]>('/api/reports',{token:authToken})
       ]);
-      if(generation!==requestGeneration.current)return;
-      setDashboard(dash);setEngines(eng);setComponents(comp);setInspections(ins);setReports(rpts);
-    } catch(e) {
-      if(generation===requestGeneration.current){clear();console.error('Workstation data unavailable',e);}
+      if (!current()) return;
+      setDashboard(dash); setEngines(eng); setComponents(comp); setInspections(ins); setReports(rpts);
+    } catch (e) {
+      if (current()) {
+        clearData();
+        setDataError(e instanceof Error ? e.message : 'Workstation data is unavailable.');
+      }
     } finally {
-      if(generation===requestGeneration.current)setLoading(false);
+      if (current()) setLoading(false);
     }
-  },[authToken]);
-  useEffect(()=>{void loadWorkstationData();return ()=>{requestGeneration.current++;};},[loadWorkstationData]);
+  }, [authToken, clearData, clearSession]);
+  useEffect(() => { void loadWorkstationData(); return () => { requestGeneration.current++; }; }, [loadWorkstationData]);
 
   // Detect camera changes without requesting capture permission.
   useEffect(() => {
@@ -187,17 +245,14 @@ export default function App() {
   }, []);
 
   const handleSignOut = async () => {
-    requestGeneration.current++;
-    setDashboard(null);setEngines([]);setComponents([]);setInspections([]);setReports([]);
-    if (authToken) {
-      try {
-        await apiRequest('/api/auth/logout', { method: 'POST', token: authToken });
-      } catch {
-        // ignore network errors on logout
-      }
-    }
-    setAuthToken(null);
-    setAuthUser(null);
+    const token = activeToken.current;
+    setSigningOut(true);
+    clearSession(null); // discard local protected state immediately
+    try {
+      if (token) await apiRequest('/api/auth/logout', { method: 'POST', token, timeoutMs: 8000 });
+    } catch {
+      setSessionNotice('Signed out locally, but the server could not confirm session revocation. Reconnect before signing in again.');
+    } finally { setSigningOut(false); }
   };
 
   const navigateTo = (
@@ -224,6 +279,8 @@ export default function App() {
   };
 
   const pendingCount = dashboard?.counts.pendingReviews ?? 0;
+  const publicWorkspace = activeWorkspace === 'overview' || activeWorkspace === 'test-workspace';
+  const workspaceReady = publicWorkspace || (!!authToken && !!authUser && !!dashboard && !dataError);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#080d16] text-slate-100">
@@ -233,6 +290,8 @@ export default function App() {
           <button
             type="button"
             aria-label="Toggle workspace navigation"
+            aria-expanded={mobileMenuOpen}
+            aria-controls="workspace-navigation"
             onClick={() => setMobileMenuOpen((v) => !v)}
             className="border border-[#223047] bg-[#151f30] p-1.5 text-slate-300 lg:hidden"
           >
@@ -273,10 +332,11 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
+              disabled={signingOut}
               className="flex items-center gap-1.5 border border-sky-500 bg-sky-600 px-3 py-1 text-xs font-semibold text-white hover:bg-sky-500 whitespace-nowrap"
             >
               {needsAdminSetup ? <ShieldCheck className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-              {needsAdminSetup ? 'Setup Admin' : 'Sign In'}
+              {signingOut ? 'Signing out...' : needsAdminSetup ? 'Setup Admin' : 'Sign In'}
             </button>
           )}
         </div>
@@ -289,7 +349,7 @@ export default function App() {
             mobileMenuOpen ? 'fixed inset-y-12 left-0 z-30 block' : 'hidden'
           } w-60 shrink-0 border-r border-[#223047] bg-[#0b1220] lg:sticky lg:top-12 lg:block lg:h-[calc(100vh-3rem)] lg:overflow-y-auto`}
         >
-          <nav aria-label="Main workspaces" className="flex h-full flex-col justify-between p-3">
+          <nav id="workspace-navigation" aria-label="Main workspaces" className="flex h-full flex-col justify-between p-3">
             <div className="space-y-0.5">
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
@@ -331,6 +391,19 @@ export default function App() {
 
         {/* Main Engineering Workspace Stage */}
         <main className="bg-tech-grid min-w-0 flex-1 p-4 lg:p-6">
+          {sessionNotice && <div role="status" className="mb-4 border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">{sessionNotice}</div>}
+          {dataError && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+            <span>Workstation data could not be loaded: {dataError}</span>
+            <button type="button" disabled={loading} onClick={() => void loadWorkstationData()} className="border border-rose-500/60 px-3 py-1.5">Retry loading</button>
+          </div>}
+          {health.status === 'unreachable' && !dataError && <div role="status" className="mb-4 border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">Local server unreachable. Saved data shown may be outdated; reconnect before writing inspection evidence.</div>}
+          {!workspaceReady && <section className="max-w-2xl border border-[#223047] bg-[#0f1724] p-5 space-y-3">
+            <h1 className="text-base font-semibold">{!authUser ? 'Sign in to access this workspace' : 'Workstation records unavailable'}</h1>
+            <p className="text-xs text-slate-300">{!authUser ? 'Inspection records and administrative actions require a local account.' : loading ? 'Loading authenticated workstation records...' : 'Refresh the workstation data before working with inspection records.'}</p>
+            {!authUser ? <button type="button" disabled={signingOut} onClick={() => setAuthModalOpen(true)} className="border border-sky-500 bg-sky-600 px-4 py-2 text-xs">Sign in</button> : <button type="button" disabled={loading} onClick={() => void loadWorkstationData()} className="border border-sky-500 px-4 py-2 text-xs">Refresh</button>}
+          </section>}
+          {workspaceReady && <WorkspaceErrorBoundary key={activeWorkspace + ':' + (authUser?.id ?? 'public')} onReturn={() => navigateTo('overview')}>
+
           {activeWorkspace === 'overview' && (
             <OverviewWorkspace
               dashboard={dashboard}
@@ -360,6 +433,7 @@ export default function App() {
 
           {activeWorkspace === 'inspection-studio' && (
             <InspectionStudioWorkspace
+              key={(studioComponentId ?? 'default') + ':' + (studioBladeIndex ?? 'default')}
               engines={engines}
               components={components}
               preselectedComponentId={studioComponentId}
@@ -367,8 +441,10 @@ export default function App() {
               authToken={authToken}
               authUser={authUser}
               onRequestSignIn={() => setAuthModalOpen(true)}
-              onInspectionSaved={() => {
-                loadWorkstationData();
+              onInspectionSaved={(record) => {
+                if (!authToken || activeToken.current !== authToken) return;
+                setInspections(previous => [record, ...previous.filter(item => item.id !== record.id)]);
+                void loadWorkstationData();
               }}
               onOpenInDifferenceExplorer={(inspectionId) =>
                 navigateTo('difference-explorer', { inspectionId })
@@ -453,6 +529,7 @@ export default function App() {
               onDataChanged={loadWorkstationData}
             />
           )}
+          </WorkspaceErrorBoundary>}
         </main>
       </div>
 
@@ -462,7 +539,12 @@ export default function App() {
         needsAdminSetup={needsAdminSetup}
         envAdminConfigured={envAdminConfigured}
         onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(token, user) => {
+        onAuthenticated={(token, user, expiresAt) => {
+          activeToken.current = token;
+          requestGeneration.current++;
+          clearData();
+          setSessionNotice(null); setDataError(null);
+          setSessionExpiresAt(expiresAt);
           setAuthToken(token);
           setAuthUser(user);
           setNeedsAdminSetup(false);

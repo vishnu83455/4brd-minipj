@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { db } from './db';
+import { verifyAuditChain } from './storageIntegrity';
 import type { AuthUser, UserRole } from '../types';
 
 const SESSION_TTL_HOURS = 12;
@@ -138,16 +139,7 @@ type AuditRow={id:number;actor:string;action:string;entity_type:string;entity_id
 function auditHash(row:AuditRow,previous:string):string {
   return crypto.createHash('sha256').update(JSON.stringify([previous,row.id,row.actor,row.action,row.entity_type,row.entity_id,row.details,row.created_at])).digest('hex');
 }
-export function verifyAuditIntegrity(){
-  const rows=db.prepare('SELECT a.*,c.previous_hash,c.record_hash FROM audit_logs a LEFT JOIN audit_chain c ON c.audit_id=a.id ORDER BY a.id').all() as (AuditRow & {previous_hash:string|null;record_hash:string|null})[];
-  let previous='GENESIS',checked=0,legacy=0;
-  for(const row of rows){
-    if(row.record_hash===null&&checked===0){legacy++;continue;}
-    if(row.previous_hash!==previous||row.record_hash!==auditHash(row,previous))return {valid:false,checked,legacy,failedId:row.id};
-    previous=row.record_hash;checked++;
-  }
-  return {valid:true,checked,legacy,failedId:null};
-}
+export function verifyAuditIntegrity(){ return verifyAuditChain(db); }
 export function writeAuditLog(actor:string,action:string,entityType:string,entityId:string,details:string):void {
   db.transaction(()=>{
     const created_at=new Date().toISOString();
