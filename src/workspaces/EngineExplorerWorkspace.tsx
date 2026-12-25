@@ -11,6 +11,8 @@ interface EngineExplorerWorkspaceProps {
   inspections?: InspectionRecord[];
   authToken?: string | null;
   canManageMaintenance?: boolean;
+  preselectedComponentId?: number | null;
+  onMaintenanceChanged?: () => void;
   onOpenInInspectionStudio: (engineId: number, componentId: number) => void;
 }
 
@@ -68,12 +70,15 @@ export function EngineExplorerWorkspace({
   inspections = [],
   authToken = null,
   canManageMaintenance = false,
+  preselectedComponentId = null,
+  onMaintenanceChanged,
   onOpenInInspectionStudio,
 }: EngineExplorerWorkspaceProps) {
-  const [selectedEngineId, setSelectedEngineId] = useState<number>(engines[0]?.id ?? 1);
-  const [selectedSection, setSelectedSection] = useState<EngineSectionId>('hpt');
+  const initialComponent = components.find((component) => component.id === preselectedComponentId);
+  const [selectedEngineId, setSelectedEngineId] = useState<number>(initialComponent?.engineId ?? engines[0]?.id ?? 1);
+  const [selectedSection, setSelectedSection] = useState<EngineSectionId>(initialComponent?.section ?? 'hpt');
 
-  const [selectedComponentId, setSelectedComponentId] = useState<number | null>(null);
+  const [selectedComponentId, setSelectedComponentId] = useState<number | null>(initialComponent?.id ?? null);
   const activeEngine = engines.find((e) => e.id === selectedEngineId) ?? engines[0];
   const engineComponents = useMemo(
     () => components.filter((c) => c.engineId === activeEngine?.id),
@@ -122,6 +127,8 @@ export function EngineExplorerWorkspace({
           </select>
         </div>
       </div>
+
+      {activeEngine && <OperatingHoursPanel key={activeEngine.id} engine={activeEngine} token={authToken} canManage={canManageMaintenance} onChanged={onMaintenanceChanged} />}
 
       {/* Main Split: 3D Viewport + Synchronized 2D Schematic on Left, Component Inspector on Right */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -316,15 +323,48 @@ export function EngineExplorerWorkspace({
           )}
           <p className="mt-3 text-slate-400">Installation history is not yet recorded.</p>
           <BladeInspectionHistory key={selectedComponent.id+':'+(authToken??'')} componentId={selectedComponent.id} token={authToken}/>
-          <MaintenancePanel key={selectedComponent.id + ":" + (authToken ?? "")} componentId={selectedComponent.id} token={authToken} canManage={canManageMaintenance} />
+          <MaintenancePanel key={selectedComponent.id + ":" + (authToken ?? "")} componentId={selectedComponent.id} token={authToken} canManage={canManageMaintenance} onChanged={onMaintenanceChanged} recordedHours={activeEngine?.totalHours ?? null} />
         </section>
       )}
     </div>
   );
 }
 
-type MaintenanceOrder = { id:number; work_order:string; kind:string; description:string; due_date:string; status:string; created_by:string; closed_by:string|null; closure_notes:string|null };
-function MaintenancePanel({componentId,token,canManage}:{componentId:number;token:string|null;canManage:boolean}) {
+function OperatingHoursPanel({ engine, token, canManage, onChanged }: { engine: EngineRecord; token: string | null; canManage: boolean; onChanged?: () => void }) {
+  const [hours, setHours] = useState('');
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const [failed, setFailed] = useState(false);
+  const field = 'border border-[#223047] bg-[#0b1220] p-2 text-slate-100';
+  return (
+    <section className="space-y-3 border border-[#223047] bg-[#0f1724] p-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div><h2 className="text-sm font-semibold text-slate-100">Recorded engine operating hours</h2><p className="mt-1 text-slate-400">{engine.hoursRecordedAt ? `Meter logged ${new Date(engine.hoursRecordedAt).toLocaleString()}` : 'Meter log timestamp unavailable'}</p></div>
+        <span className="font-mono text-lg font-semibold text-sky-300">{engine.totalHours.toLocaleString()} h</span>
+      </div>
+      {token && canManage && <form className="flex flex-wrap items-end gap-2" onSubmit={async (event) => {
+        event.preventDefault();
+        if (saving || hours.trim() === '') return;
+        setSaving(true); setMessage(''); setFailed(false);
+        try {
+          await apiRequest('/api/engines/' + engine.id + '/operating-hours', { method: 'PATCH', token, body: { totalHours: Number(hours), reason } });
+          setHours(''); setReason(''); setMessage('Operating hours recorded.'); onChanged?.();
+        } catch (err) { setFailed(true); setMessage(err instanceof Error ? err.message : 'Unable to record operating hours.'); }
+        finally { setSaving(false); }
+      }}>
+        <label className="flex flex-col gap-1 text-slate-300">New total hours<input className={field} type="number" min={engine.totalHours} step="any" required value={hours} onChange={(event) => setHours(event.target.value)} /></label>
+        <label className="flex flex-1 flex-col gap-1 text-slate-300">Meter record source / reason<input className={field} required minLength={5} maxLength={2000} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+        <button type="submit" disabled={saving} className="border border-sky-500 px-3 py-2 text-sky-300 disabled:opacity-50">Record hours</button>
+      </form>}
+      {message && <p role={failed ? 'alert' : 'status'} className={failed ? 'text-rose-400' : 'text-emerald-400'}>{message}</p>}
+      <p className="text-slate-400">Use a verified meter record. Hours are manually recorded, not live telemetry.</p>
+    </section>
+  );
+}
+
+type MaintenanceOrder = { id:number; work_order:string; kind:string; description:string; due_date:string; due_engine_hours:number|null; status:string; created_by:string; closed_by:string|null; closure_notes:string|null };
+function MaintenancePanel({componentId,token,canManage,onChanged,recordedHours}:{componentId:number;token:string|null;canManage:boolean;onChanged?:()=>void;recordedHours:number|null}) {
   const [orders,setOrders] = useState<MaintenanceOrder[]>([]);
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
@@ -333,6 +373,7 @@ function MaintenancePanel({componentId,token,canManage}:{componentId:number;toke
   const [kind,setKind] = useState('inspection');
   const [description,setDescription] = useState('');
   const [dueDate,setDueDate] = useState('');
+  const [dueEngineHours,setDueEngineHours] = useState('');
   const [notes,setNotes] = useState<Record<number,string>>({});
   const [loading,setLoading] = useState(true);
   useEffect(() => {
@@ -347,7 +388,7 @@ function MaintenancePanel({componentId,token,canManage}:{componentId:number;toke
   },[componentId,token,revision]);
   async function save(url:string,method:'POST'|'PATCH',body:unknown) {
     setBusy(true); setError('');
-    try {await apiRequest(url,{token,method,body}); setRevision(v=>v+1); return true;}
+    try {await apiRequest(url,{token,method,body}); setRevision(v=>v+1); onChanged?.(); return true;}
     catch(err){setError(err instanceof Error?err.message:'Request failed');return false;}
     finally{setBusy(false);}
   }
@@ -359,16 +400,18 @@ function MaintenancePanel({componentId,token,canManage}:{componentId:number;toke
     <p className="text-slate-400">Completion records work performed; it does not certify serviceability.</p>
     {!token ? <p>Sign in to access maintenance history.</p> : <>
       {error && <p role="alert" className="text-red-400">{error}</p>}
-      {canManage && <form className="grid gap-2 sm:grid-cols-2" onSubmit={async e=>{e.preventDefault();if(await save('/api/components/'+componentId+'/maintenance','POST',{workOrder,kind,description,dueDate})){setWorkOrder('');setDescription('');setDueDate('');}}}>
+      {canManage && <form className="grid gap-2 sm:grid-cols-2" onSubmit={async e=>{e.preventDefault();if(await save('/api/components/'+componentId+'/maintenance','POST',{workOrder,kind,description,dueDate,dueEngineHours:dueEngineHours.trim()===''?null:Number(dueEngineHours)})){setWorkOrder('');setDescription('');setDueDate('');setDueEngineHours('');}}}>
         <label>Work order<input className={field+' block w-full'} required maxLength={80} value={workOrder} onChange={e=>setWorkOrder(e.target.value)}/></label>
         <label>Activity<select className={field+' block w-full'} value={kind} onChange={e=>setKind(e.target.value)}>{['inspection','repair','replacement','service'].map(k=><option key={k}>{k}</option>)}</select></label>
         <label>Due date<input className={field+' block w-full'} type="date" required value={dueDate} onChange={e=>setDueDate(e.target.value)}/></label>
+        <label>Due at total engine hours (optional)<input className={field+' block w-full'} type="number" min="0" step="any" value={dueEngineHours} onChange={e=>setDueEngineHours(e.target.value)} placeholder="Absolute meter target" /></label>
         <label>Description<input className={field+' block w-full'} required minLength={5} maxLength={2000} value={description} onChange={e=>setDescription(e.target.value)}/></label>
         <button disabled={busy} className="border border-sky-500 p-2 text-sky-300">Schedule work order</button>
       </form>}
       {loading ? <p>Loading maintenance history...</p> : orders.length===0 ? <p>No maintenance orders returned.</p> : orders.map(o=><article key={o.id} className="space-y-2 border border-[#223047] p-3">
         <strong>{o.work_order} · {o.kind}</strong>
         <p>{o.status} · Due {o.due_date} {o.status==='scheduled' && o.due_date<localDate && <span className="text-amber-400">OVERDUE</span>}</p>
+        {o.due_engine_hours != null && <p>Meter target: {o.due_engine_hours} h {o.status === 'scheduled' && recordedHours != null && <span className={recordedHours > o.due_engine_hours ? 'text-rose-400' : 'text-slate-300'}>· {recordedHours > o.due_engine_hours ? `${(recordedHours-o.due_engine_hours).toLocaleString()} h past target` : recordedHours===o.due_engine_hours ? 'Target reached' : `${(o.due_engine_hours-recordedHours).toLocaleString()} h remaining`}</span>}</p>}
         <p className="break-words">{o.description}</p><p>Created by {o.created_by}</p>
         {o.closed_by && <p>Closed by {o.closed_by}: {o.closure_notes}</p>}
         {canManage && o.status==='scheduled' && <div className="flex flex-wrap gap-2">
