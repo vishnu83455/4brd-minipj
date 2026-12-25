@@ -31,6 +31,11 @@ import type {
   InspectionRecord,
   InspectionReviewDashboard,
   InspectionReviewSummary,
+  EvidenceActivityDashboard,
+  EvidenceFileStatus,
+  EvidenceIssue,
+  RecordedCaptureSource,
+  ReportLogRecord,
   InspectionStatus,
   UserRole,
   WorkstationHealth,
@@ -476,7 +481,139 @@ function getInspectionReviewDashboard(inspections: InspectionRecord[], now = new
   };
 }
 
-app.get('/api/dashboard', requireAuth(), (_req, res) => {
+function getEvidenceActivityDashboard(inspections: InspectionRecord[], role: UserRole): EvidenceActivityDashboard {
+  const uploadPrefix = '/api/uploads/';
+  const assetPrefix = '/src/assets/images/';
+  const sourceRoot = path.resolve(process.cwd(), 'src/assets/images');
+  const productionRoot = path.resolve(process.cwd(), 'dist/src/assets/images');
+  const production = process.env.NODE_ENV === 'production';
+
+  // Inspect file metadata without following file symlinks or reading image bodies.
+  const fileStatus = (filename: string): EvidenceFileStatus => {
+    try {
+      const stat = fs.lstatSync(filename);
+      if (!stat.isFile() || stat.size === 0) return 'unreadable';
+      fs.accessSync(filename, fs.constants.R_OK);
+      return 'present';
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'missing' : 'unknown';
+    }
+  };
+  const inventory = new Map<string, number>();
+  let inventoryAccessible = false;
+  try {
+    const entries = fs.readdirSync(UPLOADS_DIR, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !SAFE_UPLOAD_FILENAME.test(entry.name)) continue;
+      const stat = fs.lstatSync(path.join(UPLOADS_DIR, entry.name));
+      if (stat.isFile()) inventory.set(entry.name, stat.size);
+    }
+    inventoryAccessible = true;
+  } catch {
+    inventory.clear(); // do not present partial totals as complete
+  }
+
+  const referencedUploads = new Set<string>();
+  const cache = new Map<string, EvidenceFileStatus>();
+  const checkReference = (url: string): EvidenceFileStatus => {
+    if (cache.has(url)) return cache.get(url)!;
+    let status: EvidenceFileStatus = 'invalid';
+    if (url.startsWith(uploadPrefix)) {
+      const name = url.slice(uploadPrefix.length);
+      if (SAFE_UPLOAD_FILENAME.test(name)) {
+        referencedUploads.add(name);
+        status = fileStatus(path.join(UPLOADS_DIR, name));
+      }
+    } else if (url.startsWith(assetPrefix)) {
+      const name = url.slice(assetPrefix.length);
+      if (/^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(name)) {
+        status = fileStatus(path.join(production ? productionRoot : sourceRoot, name));
+        if (production && status === 'missing' && fileStatus(path.join(sourceRoot, name)) === 'present') {
+          status = 'not_served';
+        }
+      }
+    }
+    cache.set(url, status);
+    return status;
+  };
+  const referenceStatusCounts: EvidenceActivityDashboard['referenceStatusCounts'] = {
+    present: 0, missing: 0, unreadable: 0, invalid: 0, not_served: 0, unknown: 0,
+  };
+  const issues: EvidenceIssue[] = [];
+  const addReference = (url: string, context: Omit<EvidenceIssue, 'status'>) => {
+    const status = checkReference(url);
+    referenceStatusCounts[status]++;
+    if (status !== 'present') issues.push({ ...context, status });
+  };
+  const captureSources: EvidenceActivityDashboard['captureSources'] = {
+    webcam: 0, upload: 0, calibration_sample: 0, unknown: 0,
+  };
+  let bundledCaptureRecords = 0;
+  let uploadCaptureRecords = 0;
+  for (const inspection of inspections) {
+    const recorded = inspection.metadata?.captureSource;
+    const source: RecordedCaptureSource =
+      recorded === 'webcam' || recorded === 'upload' || recorded === 'calibration_sample' ? recorded : 'unknown';
+    captureSources[source]++;
+    if (inspection.capturedImageUrl.startsWith(assetPrefix)) bundledCaptureRecords++;
+    if (inspection.capturedImageUrl.startsWith(uploadPrefix)) uploadCaptureRecords++;
+    const context = {
+      inspectionId: inspection.id, componentId: inspection.componentId, recordCode: inspection.recordCode,
+      engineSerial: inspection.engineSerial, componentCode: inspection.componentCode,
+    };
+    addReference(inspection.capturedImageUrl, { ...context, field: 'captured_image' });
+    addReference(inspection.referenceImageUrl, { ...context, field: 'inspection_reference' });
+  }
+  const referenceRows = db.prepare(`
+    SELECT c.id, c.component_code, c.reference_image_url, e.serial_number
+    FROM components c JOIN engines e ON e.id = c.engine_id
+    ORDER BY e.serial_number, c.id
+  `).all() as Array<{ id: number; component_code: string; reference_image_url: string; serial_number: string }>;
+  for (const component of referenceRows) {
+    addReference(component.reference_image_url, {
+      inspectionId: null, componentId: component.id, recordCode: component.component_code,
+      engineSerial: component.serial_number, componentCode: component.component_code, field: 'component_reference',
+    });
+  }
+
+  const totalReports = (db.prepare('SELECT COUNT(*) AS count FROM reports').get() as {count:number}).count;
+  const reportRows = db.prepare(`
+    SELECT r.id, r.report_code, r.inspection_id, r.generated_by, r.disposition_at_export, r.created_at,
+           i.record_code, i.serial_number, c.name AS component_name
+    FROM reports r JOIN inspections i ON i.id = r.inspection_id JOIN components c ON c.id = i.component_id
+    ORDER BY r.created_at DESC, r.id DESC LIMIT 8
+  `).all() as Array<Record<string, unknown>>;
+  const recent: ReportLogRecord[] = reportRows.map((row) => ({
+    id: Number(row.id), reportCode: String(row.report_code), inspectionId: Number(row.inspection_id),
+    recordCode: String(row.record_code), componentName: String(row.component_name), serialNumber: String(row.serial_number),
+    generatedBy: String(row.generated_by), dispositionAtExport: String(row.disposition_at_export), createdAt: String(row.created_at),
+  }));
+  // Preserve the audit API's existing role boundary. Never send audit details
+  // or event metadata to technician sessions through the dashboard.
+  const recentAuditEvents: EvidenceActivityDashboard['recentAuditEvents'] =
+    role === 'admin' || role === 'inspector' ? (db.prepare(`
+      SELECT id, actor, action, entity_type, entity_id, created_at FROM audit_logs ORDER BY id DESC LIMIT 12
+    `).all() as Array<Record<string, unknown>>).map((row) => ({
+      id: Number(row.id), actor: String(row.actor), action: String(row.action),
+      entityType: String(row.entity_type), entityId: String(row.entity_id), createdAt: String(row.created_at),
+    })) : null;
+
+  return {
+    asOf: new Date().toISOString(),
+    storage: {
+      accessible: inventoryAccessible,
+      uploadFiles: inventoryAccessible ? inventory.size : null,
+      uploadBytes: inventoryAccessible ? Array.from(inventory.values()).reduce((sum, bytes) => sum + bytes, 0) : null,
+      unreferencedUploadFiles: inventoryAccessible ? Array.from(inventory.keys()).filter((name) => !referencedUploads.has(name)).length : null,
+    },
+    captureSources, bundledCaptureRecords, uploadCaptureRecords, referenceStatusCounts,
+    affectedInspections: new Set(issues.flatMap((issue) => issue.inspectionId === null ? [] : [issue.inspectionId])).size,
+    affectedComponentBaselines: issues.filter((issue) => issue.field === 'component_reference').length,
+    issues, reports: { total: totalReports, recent }, recentAuditEvents,
+  };
+}
+
+app.get('/api/dashboard', requireAuth(), (req: AuthedRequest, res) => {
   const registeredEngines = (db.prepare('SELECT COUNT(*) AS count FROM engines').get() as { count: number }).count;
   const registeredComponents = (db.prepare('SELECT COUNT(*) AS count FROM components').get() as { count: number }).count;
   const totalInspections = (db.prepare('SELECT COUNT(*) AS count FROM inspections').get() as { count: number }).count;
@@ -606,7 +743,7 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
              SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved
       FROM inspections
       GROUP BY substr(created_at, 1, 10)
-      ORDER BY date ASC
+      ORDER BY date DESC
       LIMIT 30
       `
     )
@@ -627,7 +764,8 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
     engineProgress,
     maintenance: getMaintenanceDashboard(),
     reviews: getInspectionReviewDashboard(allInspections),
-    inspectionHistory: historyRows.map((h) => ({
+    evidenceActivity: getEvidenceActivityDashboard(allInspections, req.authUser!.role),
+    inspectionHistory: historyRows.reverse().map((h) => ({
       date: h.date,
       total: Number(h.total),
       withIndications: Number(h.with_indications),
