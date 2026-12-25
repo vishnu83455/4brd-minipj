@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
 import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera, type CameraFrame } from '../components/LocalCameraControls';
+import { LocalImageUpload, type UploadedImageInfo, type ValidatedLocalImage } from '../components/LocalImageUpload';
 import { LOCAL_BLADE_ASSETS } from '../constants/assets';
 import { generateSyntheticBladeSample, runFullVisualComparison } from '../utils/imagePipeline';
 import { generateBladePointCloudComparison, type DefectProfileType } from '../utils/geometryAnalysis';
@@ -12,6 +13,9 @@ function PhysicalBladeTest() {
   const [reference, setReference] = useState('');
   const [capture, setCapture] = useState('');
   const [cameraFrames, setCameraFrames] = useState<Partial<Record<'reference' | 'capture', Omit<CameraFrame, 'dataUrl'>>>>({});
+  const [uploadFiles, setUploadFiles] = useState<Partial<Record<'reference' | 'capture', UploadedImageInfo>>>({});
+  const [uploading, setUploading] = useState({ reference: false, capture: false });
+  const anyUploading = uploading.reference || uploading.capture;
   const [result, setResult] = useState<Awaited<ReturnType<typeof runFullVisualComparison>> | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -23,40 +27,27 @@ function PhysicalBladeTest() {
   const stopCamera = camera.stop;
   const startCamera = () => { setError(''); void camera.start(); };
   const captureFrame = (target: 'reference' | 'capture') => {
-    if (!cameraActive || busy) return;
+    if (!cameraActive || busy || anyUploading) return;
     try {
       const { dataUrl, ...info } = camera.captureFrame();
       if (target === 'reference') setReference(dataUrl); else setCapture(dataUrl);
       setCameraFrames((previous) => ({ ...previous, [target]: info }));
+      setUploadFiles((previous) => ({ ...previous, [target]: undefined }));
       setResult(null);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to capture camera frame.');
     }
   };
-  const load = async (file: File | undefined, target: 'reference' | 'capture') => {
-    if (!file) return;
+  const acceptUpload = ({ dataUrl, ...fileInfo }: ValidatedLocalImage, target: 'reference' | 'capture') => {
+    if (target === 'reference') setReference(dataUrl); else setCapture(dataUrl);
+    setUploadFiles((previous) => ({ ...previous, [target]: fileInfo }));
+    setCameraFrames((previous) => ({ ...previous, [target]: undefined }));
     setResult(null);
     setError('');
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
-      setError('Choose a JPEG, PNG or WebP image up to 10 MB.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const url = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      if (target === 'reference') setReference(url); else setCapture(url);
-      setCameraFrames((previous) => ({ ...previous, [target]: undefined }));
-    } catch { setError('Unable to read image.'); }
-    finally { setBusy(false); }
   };
   const compare = async () => {
-    if (!supported || !reference || !capture || busy) return;
+    if (!supported || !reference || !capture || busy || anyUploading) return;
     setBusy(true); setResult(null); setError('');
     try {
       const baseline = await runFullVisualComparison(reference, reference);
@@ -74,7 +65,7 @@ function PhysicalBladeTest() {
       <h2 className="text-sm font-semibold">Physical Component Test — Experimental</h2>
       <p className="text-xs text-slate-400">Use the same fixed camera, background, distance and lighting for both images. Results are visual differences only, not certified defect diagnoses or physical measurements. No inspection records are saved.</p>
       <label className="block text-xs">Component type
-        <select disabled={busy} value={component} onChange={e => { stopCamera(); setComponent(e.target.value); setReference(''); setCapture(''); setCameraFrames({}); setResult(null); setError(''); }} className="ml-2 border border-[#223047] bg-[#080d16] p-2">
+        <select disabled={busy || anyUploading} value={component} onChange={e => { stopCamera(); setComponent(e.target.value); setReference(''); setCapture(''); setCameraFrames({}); setUploadFiles({}); setResult(null); setError(''); }} className="ml-2 border border-[#223047] bg-[#080d16] p-2">
           {['Fan blade','Compressor blade','Turbine blade','Shaft','Bearing','Combustor'].map(c => <option key={c}>{c}</option>)}
         </select>
       </label>
@@ -82,12 +73,12 @@ function PhysicalBladeTest() {
       {!supported ? <p className="text-amber-300 text-xs">Inspection for this component is not implemented.</p> : <>
         <div className="space-y-2 border border-[#223047] p-3">
           <p className="text-xs">Live camera — keep the camera and component fixture stationary between captures.</p>
-          <LocalCameraDeviceSelector camera={camera} disabled={busy} />
+          <LocalCameraDeviceSelector camera={camera} disabled={busy || anyUploading} />
           <LocalCameraPreview camera={camera} />
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy || cameraStarting || cameraActive} onClick={startCamera} className="bg-sky-600 px-3 py-2 text-xs disabled:opacity-50">{cameraStarting ? 'Starting camera...' : 'Start webcam'}</button>
-            <button type="button" disabled={!cameraActive || !camera.frameReady || busy} onClick={() => captureFrame('reference')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture reference</button>
-            <button type="button" disabled={!cameraActive || !camera.frameReady || busy} onClick={() => captureFrame('capture')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture inspection</button>
+            <button type="button" disabled={busy || anyUploading || cameraStarting || cameraActive} onClick={startCamera} className="bg-sky-600 px-3 py-2 text-xs disabled:opacity-50">{cameraStarting ? 'Starting camera...' : 'Start webcam'}</button>
+            <button type="button" disabled={!cameraActive || !camera.frameReady || busy || anyUploading} onClick={() => captureFrame('reference')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture reference</button>
+            <button type="button" disabled={!cameraActive || !camera.frameReady || busy || anyUploading} onClick={() => captureFrame('capture')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture inspection</button>
             <button type="button" disabled={!cameraActive && !cameraStarting} onClick={stopCamera} className="border border-[#223047] px-3 py-2 text-xs disabled:opacity-50">{cameraStarting ? 'Cancel startup' : 'Stop webcam'}</button>
           </div>
         </div>
@@ -96,9 +87,14 @@ function PhysicalBladeTest() {
             const src = target === 'reference' ? reference : capture;
             const frame = cameraFrames[target];
             return <div key={target} className="space-y-2">
-              <label className="block text-xs">{target === 'reference' ? 'Intact reference image' : 'Inspection image'}
-                <input disabled={busy} type="file" accept="image/jpeg,image/png,image/webp" className="block w-full mt-2 text-xs" onChange={e => { void load(e.target.files?.[0], target); e.target.value = ''; }} />
-              </label>
+              <LocalImageUpload
+                label={target === 'reference' ? 'Intact reference image' : 'Inspection image'}
+                currentFile={uploadFiles[target] ?? null}
+                hasExistingImage={Boolean(src)}
+                disabled={busy || uploading[target === 'reference' ? 'capture' : 'reference']}
+                onImage={(image) => acceptUpload(image, target)}
+                onBusyChange={(value) => setUploading((previous) => ({ ...previous, [target]: value }))}
+              />
               {frame && <p className="font-mono text-[11px] text-slate-400">{frame.width} × {frame.height} px · {(frame.encodedBytes / 1024).toFixed(1)} KiB JPEG · {frame.deviceLabel} · {new Date(frame.capturedAt).toLocaleTimeString()}</p>}
               {src && <div className="relative border border-[#223047]">
                 <img src={src} alt={target} className="block h-auto w-full" />
@@ -108,9 +104,9 @@ function PhysicalBladeTest() {
           })}
         </div>
         <label className="block text-xs">Difference threshold: {threshold}
-          <input disabled={busy} type="range" min={14} max={80} step={2} value={threshold} onChange={e => {setThreshold(Number(e.target.value));setResult(null);}} className="block w-full accent-sky-500"/>
+          <input disabled={busy || anyUploading} type="range" min={14} max={80} step={2} value={threshold} onChange={e => {setThreshold(Number(e.target.value));setResult(null);}} className="block w-full accent-sky-500"/>
         </label>
-        <button disabled={busy || !reference || !capture} onClick={compare} className="bg-sky-600 px-4 py-2 text-xs disabled:opacity-50">{busy ? 'Processing...' : 'Compare physical images'}</button>
+        <button disabled={busy || anyUploading || !reference || !capture} onClick={compare} className="bg-sky-600 px-4 py-2 text-xs disabled:opacity-50">{busy ? 'Processing...' : 'Compare physical images'}</button>
         {error && <p role="alert" className="text-xs text-amber-300">{error}</p>}
         {result && <div className="space-y-2">
           <p className="text-xs">Image quality: {result.quality.overallStatus} · SSIM: {(result.diff.ssimScore*100).toFixed(2)}% · Localized regions: {result.diff.indications.length} · Changed pixels: {result.diff.changedPixelPercent}%</p>
