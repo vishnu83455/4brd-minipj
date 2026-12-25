@@ -105,7 +105,29 @@ export interface ImageQualityMetrics {
   notes: string[];
 }
 
+export type RegionKind = 'missing_material' | 'added_material' | 'surface_change' | 'unclassified_change';
+export interface RegionDetectionSummary {
+  profile: 'silhouette-regions-v1';
+  silhouetteStatus: 'usable' | 'inconclusive';
+  assessment: 'material_change_candidate' | 'visual_change_candidate' | 'no_region_above_threshold' | 'inconclusive';
+  reasons: string[];
+  comparedPixelCount: number;
+  referenceForegroundPixels: number | null;
+  captureForegroundPixels: number | null;
+  referenceVisiblePercent: number | null;
+  captureVisiblePercent: number | null;
+  referenceBackgroundSpread: number;
+  captureBackgroundSpread: number;
+  counts: Record<RegionKind, number>;
+  pixelCounts: Record<RegionKind, number>;
+  totalRegions: number;
+  displayedRegions: number;
+  suppressedCandidatePixels: number;
+}
 export interface DetectedIndication {
+  regionKind?: RegionKind;
+  touchesReferenceBoundary?: boolean;
+  imageAreaPercent?: number;
   id: string;
   bbox: {
     x: number;
@@ -176,6 +198,7 @@ export interface PixelDifferenceSummary {
 }
 
 export interface DifferenceAnalysisResult {
+  regionDetection?: RegionDetectionSummary;
   pixelDifference?: PixelDifferenceSummary;
   alignment?: ImageRegistrationSummary;
   preprocessing?: ImagePreprocessingSummary;

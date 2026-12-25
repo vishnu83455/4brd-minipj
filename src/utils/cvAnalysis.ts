@@ -3,9 +3,11 @@ import type {
   DifferenceAnalysisResult,
   ImageQualityMetrics,
   ImageQualityLimits,
+  ImagePreprocessingSummary,
 } from '../types';
 import type { RegisteredCapture } from './imageRegistration';
 import { calculateDirectPixelDeltas, estimateGlobalIllumination } from './pixelDifference';
+import { detectRegions } from './regionDetection';
 
 export type QualityThresholds = ImageQualityLimits;
 
@@ -349,7 +351,9 @@ export function compareImageBuffers(
   height: number,
   options: DiffOptions = {},
   registration?: RegisteredCapture,
-  pixelProfile: 'direct-pixel-v1' | 'legacy-delta' = 'legacy-delta'
+  pixelProfile: 'direct-pixel-v1' | 'legacy-delta' = 'legacy-delta',
+  preprocessing?: ImagePreprocessingSummary,
+  regionProfile: 'silhouette-regions-v1' | 'legacy-regions' = 'legacy-regions'
 ): {
   analysis: DifferenceAnalysisResult;
   heatmapRgba: Uint8ClampedArray;
@@ -524,7 +528,9 @@ export function compareImageBuffers(
     }
   }
 
-  // Step 4: Connected-component extraction (4-neighbor prevents diagonal halo chaining)
+  const regionResult = regionProfile === 'silhouette-regions-v1' && registration && preprocessing && directResult && illumination && usable ? detectRegions({ reference: refRgba, capture: capRgba, usable, preprocessing, alignment: registration.summary, rawDelta: rawDeltaMap, smoothedMask: mask, minRegionPixels, mmPerPixel, illuminationStatus: illumination.status, appliedOffset: illumination.appliedOffset }) : undefined;
+
+  // Step 4: Legacy connected-component extraction (new profile uses the silhouette-aware detector above)
   const visited = new Uint8Array(total);
   const rawRegions: Array<{
     minX: number;
@@ -539,7 +545,7 @@ export function compareImageBuffers(
 
   const queue = new Int32Array(total);
 
-  for (let y = borderPad; y < height - borderPad; y++) {
+  for (let y = borderPad; !regionResult && y < height - borderPad; y++) {
     for (let x = borderPad; x < width - borderPad; x++) {
       const startIdx = y * width + x;
       if (!mask[startIdx] || visited[startIdx]) continue;
@@ -606,7 +612,7 @@ export function compareImageBuffers(
   // Sort by severity/impact and cap to top 6 distinct indications
   rawRegions.sort((a, b) => b.pixelCount * b.peakDelta - a.pixelCount * a.peakDelta);
 
-  const indications: DetectedIndication[] = rawRegions.slice(0, 6).map((reg, index) => {
+  const indications: DetectedIndication[] = regionResult?.indications ?? rawRegions.slice(0, 6).map((reg, index) => {
     const meanDelta = reg.deltaSum / reg.pixelCount;
     const meanEdgeDelta = reg.edgeSum / reg.pixelCount;
     const estimatedAreaMm2 = Number((reg.pixelCount * mmPerPixel * mmPerPixel).toFixed(2));
@@ -652,6 +658,7 @@ export function compareImageBuffers(
   const denominator = registration ? usableCount : total;
   const analysis: DifferenceAnalysisResult = {
     ...(registration ? { alignment: registration.summary } : {}),
+    ...(regionResult ? { regionDetection: regionResult.summary } : {}),
     ...(directResult && illumination ? { pixelDifference: { profile: 'direct-pixel-v1' as const, ...directResult.metrics, regionCandidatePixelCount: changedPixels, minRegionPixels, rawSsim: Number(computeBlockSSIM(refGray, rawCapGray, width, height, usable).toFixed(4)), illumination } } : {}),
     ssimScore: Number(ssimScore.toFixed(4)),
     meanAbsDiff: Number((denominator > 0 ? diffSum / denominator : 0).toFixed(2)),

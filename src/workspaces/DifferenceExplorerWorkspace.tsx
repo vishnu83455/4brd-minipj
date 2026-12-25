@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Box, Columns2, Flame, Layers, ScanEye } from 'lucide-react';
+import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
 import { runFullVisualComparison } from '../utils/imagePipeline';
@@ -35,7 +36,7 @@ export function DifferenceExplorerWorkspace({
   const [thresholdSelection, setThresholdSelection] = useState<{ id: number; value: number } | null>(null);
   const liveThreshold = thresholdSelection && thresholdSelection.id === activeInspection?.id ? thresholdSelection.value : activeInspection?.diffAnalysis.thresholdUsed ?? 48;
   type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
-  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, activeInspection.diffAnalysis.pixelDifference?.profile, liveThreshold]) : '';
+  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, activeInspection.diffAnalysis.pixelDifference?.profile, activeInspection.diffAnalysis.regionDetection?.profile, liveThreshold]) : '';
   const [live, setLive] = useState<{ key: string; result: Comparison | null; error: string | null; pending: boolean } | null>(null);
   const current = live?.key === key ? live : null;
   const computing = !!activeInspection && (!current || current.pending);
@@ -53,7 +54,8 @@ export function DifferenceExplorerWorkspace({
       undefined,
       activeInspection.diffAnalysis.preprocessing?.profile ?? 'legacy-stretch',
       activeInspection.diffAnalysis.alignment?.profile ?? 'legacy-translation',
-      activeInspection.diffAnalysis.pixelDifference?.profile ?? 'legacy-delta'
+      activeInspection.diffAnalysis.pixelDifference?.profile ?? 'legacy-delta',
+      activeInspection.diffAnalysis.regionDetection?.profile ?? 'legacy-regions'
     )
       .then((result) => {
         if (!cancelled) setLive({ key, result, error: null, pending: false });
@@ -343,6 +345,7 @@ export function DifferenceExplorerWorkspace({
 
           {current?.error && <p role="alert" className="text-xs text-amber-300">Live comparison unavailable: {current.error} Showing archived metrics.</p>}
           <PixelDifferenceDetails diff={displayedDiff} />
+          <RegionDetectionDetails diff={displayedDiff} />
           <p className="text-xs text-slate-400">{liveDiff ? 'Live experimental recomputation' : 'Archived comparison metrics'} · {displayedDiff.preprocessing?.profile ?? 'Legacy preprocessing'}</p>
           <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-xs">
             <div className="flex justify-between px-3 py-2">
@@ -369,7 +372,7 @@ export function DifferenceExplorerWorkspace({
 
           <div className="flex-1 space-y-2">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
-              <span>Detected Indications ({displayedDiff.indications.length})</span>
+              <span>Detected Indications ({displayedDiff.regionDetection?.totalRegions ?? displayedDiff.indications.length})</span>
               {computing && <span className="font-mono text-[10px] text-sky-400">Recomputing...</span>}
             </div>
 
@@ -397,7 +400,7 @@ export function DifferenceExplorerWorkspace({
                     </div>
                     <div className="mt-1 font-medium text-slate-100">{ind.morphology}</div>
                     <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-slate-400">
-                      <span>Area: {ind.estimatedAreaMm2} mm²</span>
+                      <span>Area: {ind.regionKind ? ind.pixelCount + ' px' : ind.estimatedAreaMm2 + ' mm² (legacy estimate)'}</span>
                       <span>Peak Δ: {ind.peakDelta}</span>
                       <span>
                         Box: ({ind.bbox.x.toFixed(2)}, {ind.bbox.y.toFixed(2)})

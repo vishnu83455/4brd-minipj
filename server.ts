@@ -6,6 +6,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { LOCAL_BLADE_ASSETS } from './src/constants/assets';
 import { inspectImageBytes, MAX_IMAGE_BYTES } from './src/utils/imageValidation';
+import { isConsistentRegionDetection } from './src/utils/regionDetection';
 import { isConsistentPixelDifference } from './src/utils/pixelDifference';
 import { isAcceptedRegistration } from './src/utils/imageRegistration';
 import { isConsistentQualityAssessment } from './src/utils/cvAnalysis';
@@ -1400,6 +1401,10 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     res.status(400).json({ error: 'A consistent current pixel comparison summary is required. Recompute the inspection before archiving.' }); return;
   }
 
+  if (!isConsistentRegionDetection(diffAnalysis)) {
+    res.status(400).json({ error: 'A consistent current region detection summary is required. Recompute the inspection before archiving.' }); return;
+  }
+
   // Verify consistency of the submitted quality profile and gate. The optical
   // measurements themselves are browser-derived; this is not server pixel analysis.
   const referenceQuality = metadata.referenceQuality;
@@ -1463,7 +1468,7 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   const registeredBlade=db.prepare('SELECT id,serial_number FROM blade_registry WHERE component_id=? AND blade_index=? AND removed_at IS NULL').get(componentId,bladeIndex) as {id:number;serial_number:string}|undefined;
   if(registeredBlade&&registeredBlade.serial_number!==serialNumber){res.status(409).json({error:'Serial number does not match the registered blade at this position.'});return;}
   if(req.body?.bladeId!=null&&req.body.bladeId!==registeredBlade?.id){res.status(409).json({error:'Blade identity changed. Refresh the registry before saving.'});return;}
-  const indicationsCount = Array.isArray(diffAnalysis.indications) ? diffAnalysis.indications.length : 0;
+  const indicationsCount = diffAnalysis.regionDetection.totalRegions;
   const maxDeviationMm = Number(geometryDeviation.maxAbsDeviationMm ?? 0);
   const countRow = db.prepare('SELECT COUNT(*) AS count FROM inspections').get() as { count: number };
   const recordCode = `INS-4BRD-${1001 + countRow.count}`;

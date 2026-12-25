@@ -11,6 +11,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
+import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
 import { ImageQualityCard } from '../components/ImageQualityCard';
@@ -144,7 +145,7 @@ export function InspectionStudioWorkspace({
   const sessionSignature = JSON.stringify(session.photos.map((photo) => [photo.id, photo.revision, photo.angle, photo.quality]));
   const qualityWarned = qualityMetrics?.overallStatus === 'warning' || referenceQuality?.overallStatus === 'warning' || otherPhotos.some((photo) => photo.quality?.overallStatus === 'warning');
   const warningReason = result && warningAcknowledgement?.result === result && warningAcknowledgement.signature === sessionSignature ? warningAcknowledgement.reason : '';
-  const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && !!result.diff.pixelDifference && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
+  const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && !!result.diff.pixelDifference && !!result.diff.regionDetection && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
   const diffAnalysis = result && !qualityFailed ? result.diff : null;
   const analyzing = Boolean(referenceImageUrl && capturedImageSrc && (!currentAnalysis || currentAnalysis.pending));
   const analysisError = currentAnalysis?.error ?? null;
@@ -684,7 +685,7 @@ export function InspectionStudioWorkspace({
                   }`}
                 >
                   <SlidersHorizontal className="h-3 w-3" />
-                  Indication Boxes ({diffAnalysis?.indications.length ?? 0})
+                  Indication Boxes ({diffAnalysis?.regionDetection?.totalRegions ?? diffAnalysis?.indications.length ?? 0})
                 </button>
                 <button
                   type="button"
@@ -803,6 +804,7 @@ export function InspectionStudioWorkspace({
 
               {diffAnalysis?.preprocessing && result && <PreprocessingDetails diff={diffAnalysis} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes={showOverlayBoxes} />}
               {diffAnalysis && <PixelDifferenceDetails diff={diffAnalysis} />}
+              {diffAnalysis && <RegionDetectionDetails diff={diffAnalysis} />}
               {diffAnalysis && (
                 <div className="border border-[#223047] bg-[#0b1220] p-3">
                   <div className="flex items-center justify-between">
@@ -812,7 +814,7 @@ export function InspectionStudioWorkspace({
                         diffAnalysis.indications.length > 0 ? 'text-amber-400' : 'text-emerald-400'
                       }`}
                     >
-                      {diffAnalysis.indications.length} Indications
+                      {diffAnalysis.regionDetection?.totalRegions ?? diffAnalysis.indications.length} Indications
                     </span>
                   </div>
                   <div className="mt-2.5 space-y-1.5 font-mono text-[11px]">
@@ -836,7 +838,7 @@ export function InspectionStudioWorkspace({
                         <div key={ind.id} className="text-[11px]">
                           <span className="font-mono font-semibold text-amber-300">{ind.id}</span>
                           <span className="text-slate-400"> · {ind.morphology}</span>
-                          <span className="font-mono text-slate-500"> ({ind.estimatedAreaMm2} mm²)</span>
+                          <span className="font-mono text-slate-500"> ({ind.pixelCount} px)</span>
                         </div>
                       ))}
                     </div>

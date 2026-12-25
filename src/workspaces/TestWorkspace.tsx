@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
+import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
 import { ImageQualityCard } from '../components/ImageQualityCard';
@@ -75,7 +76,7 @@ function PhysicalBladeTest() {
   return (
     <section className="space-y-4 border border-[#223047] bg-[#0f1724] p-4 text-slate-200">
       <h2 className="text-sm font-semibold">Physical Component Test — Experimental</h2>
-      <p className="text-xs text-slate-400">Use the same fixed camera, background, distance and lighting for both images. Results are visual differences only, not certified defect diagnoses or physical measurements. No inspection records are saved.</p>
+      <p className="text-xs text-slate-400">Use the same fixed camera, distance and lighting for both images, with the complete cardboard blade on a plain contrasting background. Results are visual differences only, not certified defect diagnoses or physical measurements. No inspection records are saved.</p>
       <label className="block text-xs">Component type
         <select disabled={busy || anyUploading || session.photos.length > 0} value={component} onChange={e => { stopCamera(); setComponent(e.target.value); setReference(''); setCameraFrames({}); setUploadFiles({}); setResult(null); setQualityPair(null); setError(''); }} className="ml-2 border border-[#223047] bg-[#080d16] p-2">
           {['Fan blade','Compressor blade','Turbine blade','Shaft','Bearing','Combustor'].map(c => <option key={c}>{c}</option>)}
@@ -129,8 +130,9 @@ function PhysicalBladeTest() {
         {qualityPair && <div className="grid gap-3 md:grid-cols-2"><ImageQualityCard title="Reference image quality" quality={qualityPair.reference} /><ImageQualityCard title="Inspection image quality" quality={qualityPair.capture} /></div>}
         {result && <div className="space-y-2">
           <PixelDifferenceDetails diff={result.diff} />
+          <RegionDetectionDetails diff={result.diff} />
           <PreprocessingDetails diff={result.diff} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes />
-          <p className="text-xs">Image quality: {result.quality.overallStatus} · SSIM: {(result.diff.ssimScore*100).toFixed(2)}% · Localized regions: {result.diff.indications.length} · Changed pixels: {result.diff.changedPixelPercent}%</p>
+          <p className="text-xs">Image quality: {result.quality.overallStatus} · SSIM: {(result.diff.ssimScore*100).toFixed(2)}% · Localized regions: {result.diff.regionDetection?.totalRegions ?? result.diff.indications.length} · Changed pixels: {result.diff.changedPixelPercent}%</p>
           <p className="text-xs text-amber-300">{result.diff.indications.length ? 'Visual differences require review.' : 'No regions exceeded the selected threshold; this does not establish absence of damage.'}</p>
           {(result.referenceQuality.overallStatus === 'warning' || result.quality.overallStatus === 'warning') && <p className="text-xs text-amber-300">Comparison shown for experimental evaluation only; inspect the quality warning before interpreting differences.</p>}
           <img src={result.heatmapDataUrl} alt="Difference heatmap in reference coordinates" className="w-full max-w-lg border border-[#223047]"/>
@@ -289,6 +291,7 @@ export function TestWorkspace() {
 
           {currentBench?.error && <p role="alert" className="text-xs text-amber-300">{currentBench.error}</p>}
           {diff && <PixelDifferenceDetails diff={diff} />}
+          {diff && <RegionDetectionDetails diff={diff} />}
           {diff && currentBench?.result && <PreprocessingDetails diff={diff} referenceUrl={currentBench.result.preparedReferenceUrl} captureUrl={currentBench.result.preparedCaptureUrl} alignedCaptureUrl={currentBench.result.alignedCaptureUrl} showBoxes />}
           {diff && quality && (
             <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-[11px]">
@@ -299,7 +302,7 @@ export function TestWorkspace() {
               <div className="flex justify-between px-3 py-2">
                 <span className="text-slate-400">Detected Regions</span>
                 <span className={diff.indications.length > 0 ? 'text-amber-400 font-semibold' : 'text-emerald-400'}>
-                  {diff.indications.length}
+                  {diff.regionDetection?.totalRegions ?? diff.indications.length}
                 </span>
               </div>
               <div className="flex justify-between px-3 py-2">
