@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import { inspectImageBytes, MAX_IMAGE_BYTES } from './src/utils/imageValidation';
 import { db, DB_PATH, UPLOADS_DIR, initializeDatabase } from './src/server/db';
 import {
   createSession,
@@ -1228,27 +1229,24 @@ app.post('/api/uploads', requireAuth(['technician', 'inspector', 'admin']), (req
 
   const mimeType = match[1];
   const base64Body = match[2];
+  if (base64Body.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 || base64Body.length % 4 !== 0) {
+    res.status(400).json({ error: 'Image payload exceeds 10 MiB or is not valid base64.' });
+    return;
+  }
   const buffer = Buffer.from(base64Body, 'base64');
-
-  if (buffer.length < 16 || buffer.length > 10 * 1024 * 1024) {
-    res.status(400).json({ error: 'Image size must be between 16 bytes and 10 MB.' });
+  if (buffer.toString('base64') !== base64Body) {
+    res.status(400).json({ error: 'Image payload is not valid canonical base64.' });
     return;
   }
-
-  // Validate magic bytes
-  const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-  const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
-  const isWebp =
-    buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
-
-  let ext = 'jpg';
-  if (mimeType === 'image/jpeg' && isJpeg) ext = 'jpg';
-  else if (mimeType === 'image/png' && isPng) ext = 'png';
-  else if (mimeType === 'image/webp' && isWebp) ext = 'webp';
-  else {
-    res.status(400).json({ error: 'Image binary signature does not match declared MIME type.' });
+  let header: ReturnType<typeof inspectImageBytes>;
+  try {
+    header = inspectImageBytes(buffer);
+    if (header.mimeType !== mimeType) throw new Error('Image signature does not match the declared MIME type.');
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid image container.' });
     return;
   }
+  const ext = header.mimeType === 'image/jpeg' ? 'jpg' : header.mimeType === 'image/png' ? 'png' : 'webp';
 
   const filename = `${crypto.randomUUID()}.${ext}`;
   const resolvedPath = path.resolve(UPLOADS_DIR, filename);
@@ -1259,7 +1257,7 @@ app.post('/api/uploads', requireAuth(['technician', 'inspector', 'admin']), (req
 
   fs.writeFileSync(resolvedPath, buffer);
   writeAuditLog(req.authUser!.username, 'EVIDENCE_IMAGE_STORED', 'upload', filename, `Stored local inspection image (${buffer.length} bytes).`);
-  res.status(201).json({ url: `/api/uploads/${filename}`, bytes: buffer.length });
+  res.status(201).json({ url: `/api/uploads/${filename}`, bytes: buffer.length, mimeType: header.mimeType, width: header.width, height: header.height });
 });
 
 app.get('/api/uploads/:filename', (req, res) => {
