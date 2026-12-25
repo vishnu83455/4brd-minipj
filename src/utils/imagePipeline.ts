@@ -87,7 +87,8 @@ export async function runFullVisualComparison(
   profile: 'optical-preprocess-v1' | 'legacy-stretch' = 'optical-preprocess-v1',
   alignmentProfile: 'rigid-v1' | 'legacy-translation' = 'rigid-v1',
   pixelProfile: 'direct-pixel-v1' | 'legacy-delta' = 'direct-pixel-v1',
-  regionProfile: 'silhouette-regions-v1' | 'legacy-regions' = 'silhouette-regions-v1'
+  regionProfile: 'silhouette-regions-v1' | 'legacy-regions' = 'silhouette-regions-v1',
+  boxProfile: 'mapped-boxes-v1' | 'legacy-boxes' = 'mapped-boxes-v1'
 ): Promise<{
   quality: ImageQualityMetrics;
   referenceQuality: ImageQualityMetrics;
@@ -116,7 +117,8 @@ export async function runFullVisualComparison(
     registration,
     pixelProfile,
     prepared?.summary,
-    regionProfile
+    regionProfile,
+    boxProfile
   );
 
   const heatmapDataUrl = rgbaBufferToDataUrl(heatmapRgba, capBuf.width, capBuf.height);

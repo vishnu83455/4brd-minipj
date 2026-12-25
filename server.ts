@@ -6,6 +6,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { LOCAL_BLADE_ASSETS } from './src/constants/assets';
 import { inspectImageBytes, MAX_IMAGE_BYTES } from './src/utils/imageValidation';
+import { isConsistentMappedBoxes } from './src/utils/defectBoxes';
 import { isConsistentRegionDetection } from './src/utils/regionDetection';
 import { isConsistentPixelDifference } from './src/utils/pixelDifference';
 import { isAcceptedRegistration } from './src/utils/imageRegistration';
@@ -1405,6 +1406,10 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     res.status(400).json({ error: 'A consistent current region detection summary is required. Recompute the inspection before archiving.' }); return;
   }
 
+  if (!isConsistentMappedBoxes(diffAnalysis)) {
+    res.status(400).json({ error: 'Current consistent defect-box geometry is required. Recompute the inspection before archiving.' }); return;
+  }
+
   // Verify consistency of the submitted quality profile and gate. The optical
   // measurements themselves are browser-derived; this is not server pixel analysis.
   const referenceQuality = metadata.referenceQuality;
@@ -1415,6 +1420,9 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   if (qualityMetrics.overallStatus === 'fail' || referenceQuality.overallStatus === 'fail') {
     res.status(400).json({ error: 'Failed quality assessment: retake or replace the affected image before saving.' });
     return;
+  }
+  if (diffAnalysis.preprocessing.referenceOriginal.width !== referenceQuality.width || diffAnalysis.preprocessing.referenceOriginal.height !== referenceQuality.height || diffAnalysis.preprocessing.captureOriginal.width !== qualityMetrics.width || diffAnalysis.preprocessing.captureOriginal.height !== qualityMetrics.height) {
+    res.status(400).json({ error: 'Mapped defect boxes do not match the assessed original image dimensions.' }); return;
   }
   let hasWarning = qualityMetrics.overallStatus === 'warning' || referenceQuality.overallStatus === 'warning';
   let reference: ReturnType<typeof archiveImage>;

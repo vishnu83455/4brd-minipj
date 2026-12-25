@@ -124,7 +124,20 @@ export interface RegionDetectionSummary {
   displayedRegions: number;
   suppressedCandidatePixels: number;
 }
+export interface BoxRectangle { x: number; y: number; width: number; height: number }
+export interface OriginalImageBox {
+  polygon: Array<{ x: number; y: number }>;
+  normalizedBounds: BoxRectangle;
+  pixelBounds: BoxRectangle;
+  clipped: boolean;
+}
+export interface MappedIndicationBox {
+  processingBounds: BoxRectangle;
+  reference: OriginalImageBox;
+  capture: OriginalImageBox;
+}
 export interface DetectedIndication {
+  mappedBox?: MappedIndicationBox;
   regionKind?: RegionKind;
   touchesReferenceBoundary?: boolean;
   imageAreaPercent?: number;
@@ -198,6 +211,7 @@ export interface PixelDifferenceSummary {
 }
 
 export interface DifferenceAnalysisResult {
+  boxProfile?: 'mapped-boxes-v1';
   regionDetection?: RegionDetectionSummary;
   pixelDifference?: PixelDifferenceSummary;
   alignment?: ImageRegistrationSummary;

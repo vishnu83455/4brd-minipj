@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Box, Columns2, Flame, Layers, ScanEye } from 'lucide-react';
+import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
 import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
@@ -36,7 +37,7 @@ export function DifferenceExplorerWorkspace({
   const [thresholdSelection, setThresholdSelection] = useState<{ id: number; value: number } | null>(null);
   const liveThreshold = thresholdSelection && thresholdSelection.id === activeInspection?.id ? thresholdSelection.value : activeInspection?.diffAnalysis.thresholdUsed ?? 48;
   type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
-  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, activeInspection.diffAnalysis.pixelDifference?.profile, activeInspection.diffAnalysis.regionDetection?.profile, liveThreshold]) : '';
+  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, activeInspection.diffAnalysis.pixelDifference?.profile, activeInspection.diffAnalysis.regionDetection?.profile, activeInspection.diffAnalysis.boxProfile, liveThreshold]) : '';
   const [live, setLive] = useState<{ key: string; result: Comparison | null; error: string | null; pending: boolean } | null>(null);
   const current = live?.key === key ? live : null;
   const computing = !!activeInspection && (!current || current.pending);
@@ -55,7 +56,8 @@ export function DifferenceExplorerWorkspace({
       activeInspection.diffAnalysis.preprocessing?.profile ?? 'legacy-stretch',
       activeInspection.diffAnalysis.alignment?.profile ?? 'legacy-translation',
       activeInspection.diffAnalysis.pixelDifference?.profile ?? 'legacy-delta',
-      activeInspection.diffAnalysis.regionDetection?.profile ?? 'legacy-regions'
+      activeInspection.diffAnalysis.regionDetection?.profile ?? 'legacy-regions',
+      activeInspection.diffAnalysis.boxProfile ?? 'legacy-boxes'
     )
       .then((result) => {
         if (!cancelled) setLive({ key, result, error: null, pending: false });
@@ -300,12 +302,12 @@ export function DifferenceExplorerWorkspace({
             </div>
           ) : (
             <div className="space-y-2">
-              {displayedDiff.preprocessing ? <PreprocessingDetails diff={displayedDiff} referenceUrl={current?.result?.preparedReferenceUrl} captureUrl={current?.result?.preparedCaptureUrl} alignedCaptureUrl={current?.result?.alignedCaptureUrl} showBoxes /> : <div className="relative aspect-[4/3] w-full overflow-hidden border border-[#223047] bg-[#080d16]">
+              {displayedDiff.boxProfile === 'mapped-boxes-v1' ? <DefectBoxExplorer key={activeInspection.id + ':' + displayedDiff.thresholdUsed + ':' + (liveDiff ? 'live' : 'archive')} diff={displayedDiff} referenceUrl={activeInspection.referenceImageUrl} captureUrl={activeInspection.capturedImageUrl} /> : displayedDiff.preprocessing ? <PreprocessingDetails diff={displayedDiff} referenceUrl={current?.result?.preparedReferenceUrl} captureUrl={current?.result?.preparedCaptureUrl} alignedCaptureUrl={current?.result?.alignedCaptureUrl} showBoxes /> : <div className="relative w-full overflow-hidden border border-[#223047] bg-[#080d16]">
               <img
                 src={activeInspection.capturedImageUrl}
                 alt="Legacy captured blade with approximate indication bounding boxes"
                 referrerPolicy="no-referrer"
-                className="h-full w-full object-contain"
+                className="block h-auto w-full"
               />
               {displayedDiff.indications.map((ind) => (
                 <div
@@ -403,7 +405,7 @@ export function DifferenceExplorerWorkspace({
                       <span>Area: {ind.regionKind ? ind.pixelCount + ' px' : ind.estimatedAreaMm2 + ' mm² (legacy estimate)'}</span>
                       <span>Peak Δ: {ind.peakDelta}</span>
                       <span>
-                        Box: ({ind.bbox.x.toFixed(2)}, {ind.bbox.y.toFixed(2)})
+                        {ind.mappedBox ? `Capture box: ${ind.mappedBox.capture.pixelBounds.x}, ${ind.mappedBox.capture.pixelBounds.y} · ${ind.mappedBox.capture.pixelBounds.width} × ${ind.mappedBox.capture.pixelBounds.height} px` : `Legacy box: (${ind.bbox.x.toFixed(2)}, ${ind.bbox.y.toFixed(2)})`}
                       </span>
                     </div>
                   </div>

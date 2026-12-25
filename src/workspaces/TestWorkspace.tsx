@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
+import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
 import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
@@ -131,7 +132,8 @@ function PhysicalBladeTest() {
         {result && <div className="space-y-2">
           <PixelDifferenceDetails diff={result.diff} />
           <RegionDetectionDetails diff={result.diff} />
-          <PreprocessingDetails diff={result.diff} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes />
+          {result.diff.boxProfile && <DefectBoxExplorer key={session.primary?.id + ':' + session.primary?.revision + ':' + threshold} diff={result.diff} referenceUrl={reference} captureUrl={capture} />}
+          <PreprocessingDetails diff={result.diff} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes={!result.diff.boxProfile} />
           <p className="text-xs">Image quality: {result.quality.overallStatus} · SSIM: {(result.diff.ssimScore*100).toFixed(2)}% · Localized regions: {result.diff.regionDetection?.totalRegions ?? result.diff.indications.length} · Changed pixels: {result.diff.changedPixelPercent}%</p>
           <p className="text-xs text-amber-300">{result.diff.indications.length ? 'Visual differences require review.' : 'No regions exceeded the selected threshold; this does not establish absence of damage.'}</p>
           {(result.referenceQuality.overallStatus === 'warning' || result.quality.overallStatus === 'warning') && <p className="text-xs text-amber-300">Comparison shown for experimental evaluation only; inspect the quality warning before interpreting differences.</p>}
@@ -292,7 +294,8 @@ export function TestWorkspace() {
           {currentBench?.error && <p role="alert" className="text-xs text-amber-300">{currentBench.error}</p>}
           {diff && <PixelDifferenceDetails diff={diff} />}
           {diff && <RegionDetectionDetails diff={diff} />}
-          {diff && currentBench?.result && <PreprocessingDetails diff={diff} referenceUrl={currentBench.result.preparedReferenceUrl} captureUrl={currentBench.result.preparedCaptureUrl} alignedCaptureUrl={currentBench.result.alignedCaptureUrl} showBoxes />}
+          {diff?.boxProfile && testImageUrl && <DefectBoxExplorer key={benchKey} diff={diff} referenceUrl={LOCAL_BLADE_ASSETS.hptReference} captureUrl={testImageUrl} />}
+          {diff && currentBench?.result && <PreprocessingDetails diff={diff} referenceUrl={currentBench.result.preparedReferenceUrl} captureUrl={currentBench.result.preparedCaptureUrl} alignedCaptureUrl={currentBench.result.alignedCaptureUrl} showBoxes={!diff.boxProfile} />}
           {diff && quality && (
             <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-[11px]">
               <div className="flex justify-between px-3 py-2">

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Eye, FileText, ScanEye, Search } from 'lucide-react';
+import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
 import { ArchivedPhotoSet } from '../components/ArchivedPhotoSet';
 import { ImageQualityCard } from '../components/ImageQualityCard';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
@@ -236,6 +237,7 @@ export function EvidenceExplorerWorkspace({
                 <div className="mb-1 text-slate-400">Recorded reference image</div>
                 <EvidenceImage key={activeRecord.id + ':reference:' + activeRecord.referenceImageUrl} url={activeRecord.referenceImageUrl} label={`Reference for ${activeRecord.recordCode}`} />
               </div>
+              {activeRecord.diffAnalysis.boxProfile && <details className="space-y-2 text-xs"><summary className="cursor-pointer text-sky-300">View archived defect boxes</summary><DefectBoxExplorer key={activeRecord.id} diff={activeRecord.diffAnalysis} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} /></details>}
               {evidenceIssues.filter((issue) => issue.inspectionId === activeRecord.id).map((issue) => (
                 <p key={`${issue.field}-${issue.photoId ?? ''}`} role="status" className="border border-amber-500/30 bg-amber-950/20 p-2 text-amber-300">{issue.field === 'captured_image' ? 'Captured image' : issue.field === 'additional_photo' ? `Additional photo (${issue.angle ?? 'view'})` : 'Reference image'}: {issue.status.replace(/_/g, ' ')} at last dashboard check.</p>
               ))}

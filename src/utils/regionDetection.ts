@@ -1,5 +1,7 @@
 import type { DetectedIndication, DifferenceAnalysisResult, ImagePreprocessingSummary, ImageRegistrationSummary, RegionDetectionSummary, RegionKind } from '../types';
 
+import { mapIndicationBox } from './defectBoxes';
+
 type Rect=ImagePreprocessingSummary['referenceContent'];
 type Component={pixels:number[];minX:number;minY:number;maxX:number;maxY:number};
 const KINDS: RegionKind[]=['missing_material','added_material','surface_change','unclassified_change'];
@@ -72,7 +74,7 @@ export function detectRegions(input:{
   reference:Uint8ClampedArray;capture:Uint8ClampedArray;usable:Uint8Array;
   preprocessing:ImagePreprocessingSummary;alignment:ImageRegistrationSummary;
   rawDelta:Float32Array;smoothedMask:Uint8Array;minRegionPixels:number;mmPerPixel:number;
-  illuminationStatus:string;appliedOffset:number;
+  illuminationStatus:string;appliedOffset:number; mapBoxes?:boolean;
 }):{summary:RegionDetectionSummary;indications:DetectedIndication[]}{
   const {reference,capture,usable,preprocessing:info,alignment:a,rawDelta,smoothedMask,minRegionPixels,mmPerPixel}=input;
   const {width,height}=info,total=width*height;
@@ -138,7 +140,8 @@ export function detectRegions(input:{
     const c=r.component,n=c.pixels.length,fraction=100*n/compared;
     const morphology=r.kind==='missing_material'?(r.boundary?'Possible missing material at blade boundary':'Possible internal missing material'):r.kind==='added_material'?'Possible added or displaced material':r.kind==='surface_change'?'Possible surface change':'Unclassified visual difference';
     const severity:DetectedIndication['severity']=fraction>=5||r.peak>=110?'critical':fraction>=1||r.peak>=75?'moderate':'minor';
-    return {id:`IND-${String(index+1).padStart(2,'0')}`,regionKind:r.kind,touchesReferenceBoundary:r.boundary,imageAreaPercent:round(fraction,3),
+    const bounds={x:c.minX,y:c.minY,width:c.maxX-c.minX+1,height:c.maxY-c.minY+1};
+    return {id:`IND-${String(index+1).padStart(2,'0')}`,...(input.mapBoxes?{mappedBox:mapIndicationBox(bounds,info,a)}:{}),regionKind:r.kind,touchesReferenceBoundary:r.boundary,imageAreaPercent:round(fraction,3),
       bbox:{x:round(c.minX/width,4),y:round(c.minY/height,4),width:round((c.maxX-c.minX+1)/width,4),height:round((c.maxY-c.minY+1)/height,4)},
       pixelCount:n,estimatedAreaMm2:round(n*mmPerPixel*mmPerPixel),peakDelta:round(r.peak,1),meanDelta:round(r.mean,1),severity,morphology};
   });

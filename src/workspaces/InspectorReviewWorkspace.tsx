@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { CheckCircle2, ClipboardCheck, ShieldAlert } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
 import { ArchivedPhotoSet } from '../components/ArchivedPhotoSet';
 import { ImageQualityCard } from '../components/ImageQualityCard';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
@@ -212,23 +213,13 @@ export function InspectorReviewWorkspace({
                     referrerPolicy="no-referrer"
                     className="h-52 w-full object-contain"
                   />
-                  {activeRecord.diffAnalysis.indications.map((ind) => (
-                    <div
-                      key={ind.id}
-                      style={{
-                        left: `${ind.bbox.x * 100}%`,
-                        top: `${ind.bbox.y * 100}%`,
-                        width: `${ind.bbox.width * 100}%`,
-                        height: `${ind.bbox.height * 100}%`,
-                      }}
-                      className="pointer-events-none absolute border-2 border-amber-400 bg-amber-400/15"
-                    />
-                  ))}
                   <span className="absolute top-2 left-2 bg-[#0b1220]/90 px-2 py-0.5 font-mono text-[10px] text-amber-300">
                     CAPTURED ({activeRecord.indicationsCount} INDICATIONS)
                   </span>
                 </div>
               </div>
+
+              {activeRecord.diffAnalysis.boxProfile ? <DefectBoxExplorer key={activeRecord.id} diff={activeRecord.diffAnalysis} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} /> : <p className="text-xs text-slate-400">Legacy indication coordinates are not projected on the original capture. Open Difference Explorer for the recorded comparison.</p>}
 
               {/* Quantitative Metrics */}
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
