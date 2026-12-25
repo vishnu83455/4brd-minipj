@@ -259,6 +259,40 @@ export interface MaintenanceDashboard {
   orders: MaintenanceDeadline[];
 }
 
+export interface InspectionReviewSummary {
+  inspectionId: number;
+  recordCode: string;
+  engineId: number;
+  engineSerial: string;
+  componentCode: string;
+  componentName: string;
+  bladeIndex: number;
+  status: InspectionStatus;
+  technicianName: string;
+  createdAt: string;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+  captureSource: InspectionMetadata['captureSource'] | 'unknown';
+  reportedIndications: number;
+  criticalIndications: number;
+  severityDataIncomplete: boolean;
+  ageHours: number | null;
+  reviewDeadlineAt: string | null;
+  overdue: boolean;
+}
+
+export interface InspectionReviewDashboard {
+  asOf: string;
+  pendingReviewTargetHours: number;
+  counts: Record<InspectionStatus, number>;
+  overduePendingRecords: number;
+  openCriticalRecords: number;
+  openCriticalIndications: number;
+  openIncompleteSeverityRecords: number;
+  openUnknownAgeRecords: number;
+  records: InspectionReviewSummary[];
+}
+
 export interface DashboardPayload {
   counts: {
     registeredEngines: number;
@@ -270,6 +304,7 @@ export interface DashboardPayload {
   systemStatus: WorkstationHealth;
   engineProgress: EngineProgress[];
   maintenance: MaintenanceDashboard;
+  reviews: InspectionReviewDashboard;
   componentStatus: Array<BladeProgress & {
     componentId: number;
     lifecycleStatus: 'active' | 'retired';
