@@ -26,6 +26,7 @@ import type {
   InspectionRecord,
   InspectionStatus,
   UserRole,
+  WorkstationHealth,
 } from './src/types';
 
 initializeDatabase();
@@ -101,25 +102,41 @@ function getAllInspections(): InspectionRecord[] {
 
 // ---------- Health & Auth ----------
 
-app.get('/api/health', (_req, res) => {
+function getWorkstationHealth(): WorkstationHealth {
+  let databaseConnected = false;
+  let evidenceStorageAccessible = false;
+  let localUploadsCount: number | null = null;
   try {
     db.prepare('SELECT 1').get();
-    const uploadFiles = fs.existsSync(UPLOADS_DIR) ? fs.readdirSync(UPLOADS_DIR).length : 0;
-    res.json({
-      serverStatus: 'online',
-      databaseConnected: true,
-      databasePath: path.basename(DB_PATH),
-      offlineMode: true,
-      localUploadsCount: uploadFiles,
-      serverTimestamp: new Date().toISOString(),
-    });
+    databaseConnected = true;
   } catch {
-    res.status(500).json({
-      serverStatus: 'online',
-      databaseConnected: false,
-      offlineMode: true,
-    });
+    // Database and storage checks remain independent.
   }
+  try {
+    const entries = fs.readdirSync(UPLOADS_DIR, { withFileTypes: true });
+    localUploadsCount = entries.filter((entry) => entry.isFile()).length;
+    fs.accessSync(UPLOADS_DIR, fs.constants.R_OK | fs.constants.W_OK);
+    evidenceStorageAccessible = true;
+  } catch {
+    // No write probe: this is an accessibility check, not proof of successful writes.
+  }
+  return {
+    serverStatus: 'online',
+    databaseConnected,
+    databasePath: path.basename(DB_PATH),
+    offlineMode: true,
+    localUploadsCount,
+    evidenceStorageAccessible,
+    serverTimestamp: new Date().toISOString(),
+    port: PORT,
+    uptimeSeconds: Math.floor(process.uptime()),
+  };
+}
+
+app.get('/api/health', (_req, res) => {
+  const health = getWorkstationHealth();
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(health.databaseConnected && health.evidenceStorageAccessible ? 200 : 503).json(health);
 });
 
 app.get('/api/auth/status', (req, res) => {
@@ -341,7 +358,7 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
   const componentRows = db
     .prepare(
       `
-      SELECT c.id AS component_id, c.component_code, c.name, c.section, c.blade_count, c.status,
+      SELECT c.id AS component_id, c.component_code, c.name, c.section, c.blade_count, c.status, c.lifecycle_status,
              e.serial_number AS engine_serial,
              COUNT(DISTINCT i.blade_index) AS inspected_blades,
              COUNT(i.id) AS total_records,
@@ -373,8 +390,6 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
     .all() as Array<{ date: string; total: number; with_indications: number; approved: number }>;
 
   const recentActivity = getAllInspections().slice(0, 8);
-  const uploadFiles = fs.existsSync(UPLOADS_DIR) ? fs.readdirSync(UPLOADS_DIR).length : 0;
-
   const payload: DashboardPayload = {
     counts: {
       registeredEngines,
@@ -383,14 +398,7 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
       pendingReviews,
       indicationsRequiringReview,
     },
-    systemStatus: {
-      serverStatus: 'online',
-      databaseConnected: true,
-      databasePath: path.basename(DB_PATH),
-      offlineMode: true,
-      localUploadsCount: uploadFiles,
-      serverTimestamp: new Date().toISOString(),
-    },
+    systemStatus: getWorkstationHealth(),
     componentStatus: componentRows.map((r) => ({
       componentId: Number(r.component_id),
       lifecycleStatus: r.lifecycle_status === 'retired' ? 'retired' : 'active',
