@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -8,7 +9,7 @@ import {
   YAxis,
 } from 'recharts';
 import { ArrowRight, RefreshCw } from 'lucide-react';
-import type { DashboardPayload, HealthMonitorState, WorkspaceId } from '../types';
+import type { BladeProgress, DashboardPayload, HealthMonitorState, WorkspaceId } from '../types';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 
 interface OverviewWorkspaceProps {
@@ -20,6 +21,33 @@ interface OverviewWorkspaceProps {
   onNavigate: (workspace: WorkspaceId, context?: { inspectionId?: number; componentId?: number }) => void;
 }
 
+function CoverageBar({ progress }: { progress: BladeProgress }) {
+  const percent = (count: number) => progress.bladeCount > 0 ? count / progress.bladeCount * 100 : 0;
+  const segments = [
+    { label: 'Approved', count: progress.approvedBlades, color: 'bg-emerald-500' },
+    { label: 'Pending review', count: progress.pendingReviewBlades, color: 'bg-sky-500' },
+    { label: 'Hold', count: progress.holdBlades, color: 'bg-amber-500' },
+    { label: 'Rejected', count: progress.rejectedBlades, color: 'bg-rose-500' },
+  ];
+  return (
+    <div className="min-w-32">
+      <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-200">
+        <span>{progress.inspectedBlades}/{progress.bladeCount}</span>
+        <span>{progress.bladeCount ? `${progress.coveragePercent}%` : 'N/A'}</span>
+      </div>
+      <div
+        className="mt-1.5 flex h-2 overflow-hidden rounded-sm bg-[#25334a]"
+        role="img"
+        aria-label={`${progress.inspectedBlades} of ${progress.bladeCount} slots inspected; ${segments.map((s) => `${s.count} ${s.label}`).join(', ')}; ${progress.remainingBlades} remaining`}
+      >
+        {segments.map((segment) => (
+          <div key={segment.label} className={segment.color} style={{ width: `${percent(segment.count)}%` }} title={`${segment.label}: ${segment.count}`} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function OverviewWorkspace({
   dashboard,
   health,
@@ -28,6 +56,8 @@ export function OverviewWorkspace({
   onRefresh,
   onNavigate,
 }: OverviewWorkspaceProps) {
+  const [engineFilter, setEngineFilter] = useState('all');
+  const [showRetired, setShowRetired] = useState(false);
   const snapshot = health.status === 'reachable' ? health.snapshot : null;
   const healthRows = [
     { label: 'Local server', value: snapshot ? `REACHABLE (PORT ${snapshot.port})` : health.status.toUpperCase(), tone: snapshot ? 'text-emerald-400' : health.status === 'checking' ? 'text-slate-400' : 'text-rose-400' },
@@ -85,7 +115,18 @@ export function OverviewWorkspace({
     );
   }
 
-  const { counts, componentStatus, inspectionHistory, recentActivity } = dashboard;
+  const { counts, engineProgress, componentStatus, inspectionHistory, recentActivity } = dashboard;
+  const selectedEngine = engineProgress.some((engine) => String(engine.engineId) === engineFilter) ? engineFilter : 'all';
+  const visibleComponents = componentStatus.filter((component) =>
+    (selectedEngine === 'all' || String(component.engineId) === selectedEngine) &&
+    (showRetired || component.lifecycleStatus === 'active')
+  );
+  const fleet = engineProgress.reduce((total, engine) => ({
+    inspected: total.inspected + engine.inspectedBlades,
+    slots: total.slots + engine.bladeCount,
+    remaining: total.remaining + engine.remainingBlades,
+    approved: total.approved + engine.approvedBlades,
+  }), { inspected: 0, slots: 0, remaining: 0, approved: 0 });
 
   const kpis = [
     { label: 'Registered Engines', value: counts.registeredEngines, unit: 'UNITS', tone: 'text-slate-100' },
@@ -141,6 +182,59 @@ export function OverviewWorkspace({
           </div>
         ))}
       </div>
+
+      <section className="border border-[#223047] bg-[#0f1724]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#223047] px-4 py-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">Engine Inspection Progress</h2>
+            <p className="mt-1 text-xs text-slate-400">Active assemblies · latest eligible record per blade slot</p>
+          </div>
+          <button type="button" onClick={() => onNavigate('engine-explorer')} className="text-xs text-sky-400 hover:text-sky-300">Open Engine Explorer</button>
+        </div>
+        <div className="grid grid-cols-2 gap-3 border-b border-[#223047] p-4 sm:grid-cols-4">
+          {[
+            { label: 'Configured blade slots', value: fleet.slots },
+            { label: 'Inspected slots', value: fleet.inspected },
+            { label: 'Remaining slots', value: fleet.remaining },
+            { label: 'Latest approved slots', value: fleet.approved },
+          ].map((metric) => (
+            <div key={metric.label}>
+              <div className="text-xs text-slate-400">{metric.label}</div>
+              <div className="mt-1 font-mono text-xl font-semibold text-slate-100">{metric.value}</div>
+            </div>
+          ))}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-[#223047] bg-[#0b1220] text-slate-400">
+              <tr>
+                {['Engine', 'Covered assemblies', 'Blade coverage', 'Remaining', 'Approved', 'Pending / Hold / Rejected', 'Action'].map((heading) => <th key={heading} scope="col" className="whitespace-nowrap px-4 py-2 font-medium">{heading}</th>)}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1b293f]">
+              {engineProgress.map((engine) => (
+                <tr key={engine.engineId} className="hover:bg-[#151f30]/70">
+                  <td className="whitespace-nowrap px-4 py-3"><div className="font-mono font-semibold text-slate-100">{engine.engineSerial}</div><div className="mt-1 text-slate-400">{engine.modelCode}</div></td>
+                  <td className="px-4 py-3"><div className="font-mono text-slate-200">{engine.coveredComponents}/{engine.activeComponents}</div>{engine.retiredComponents > 0 && <div className="mt-1 text-slate-400">{engine.retiredComponents} retired</div>}</td>
+                  <td className="px-4 py-3"><CoverageBar progress={engine} /></td>
+                  <td className="px-4 py-3 font-mono text-slate-200">{engine.remainingBlades}</td>
+                  <td className="px-4 py-3 font-mono text-emerald-400">{engine.approvedBlades}</td>
+                  <td className="whitespace-nowrap px-4 py-3 font-mono"><span className="text-sky-400">{engine.pendingReviewBlades}</span> / <span className="text-amber-400">{engine.holdBlades}</span> / <span className="text-rose-400">{engine.rejectedBlades}</span></td>
+                  <td className="whitespace-nowrap px-4 py-3"><button type="button" onClick={() => setEngineFilter(String(engine.engineId))} className="text-sky-400 hover:text-sky-300">Filter components</button></td>
+                </tr>
+              ))}
+              {engineProgress.length === 0 && <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-400">No registered engines.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[#223047] px-4 py-3 text-[11px] text-slate-400">
+          {[
+            ['bg-emerald-500', 'Approved'], ['bg-sky-500', 'Pending review'],
+            ['bg-amber-500', 'Hold'], ['bg-rose-500', 'Rejected'], ['bg-[#25334a]', 'Not inspected'],
+          ].map(([color, label]) => <span key={label} className="flex items-center gap-1.5"><span className={`h-2.5 w-2.5 rounded-sm ${color}`} />{label}</span>)}
+          <span>Coverage records inspection activity, not airworthiness or maintenance release.</span>
+        </div>
+      </section>
 
       {/* Middle Row: Inspection History Chart + Local System Status */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -207,6 +301,16 @@ export function OverviewWorkspace({
               Open Coverage Map
             </button>
           </div>
+          <div className="flex flex-wrap items-center gap-3 border-b border-[#223047] px-4 py-3 text-xs text-slate-300">
+            <label className="flex items-center gap-2">
+              Engine
+              <select value={selectedEngine} onChange={(event) => setEngineFilter(event.target.value)} className="border border-[#223047] bg-[#151f30] px-2 py-1.5 text-slate-100">
+                <option value="all">All engines</option>
+                {engineProgress.map((engine) => <option key={engine.engineId} value={String(engine.engineId)}>{engine.engineSerial}</option>)}
+              </select>
+            </label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={showRetired} onChange={(event) => setShowRetired(event.target.checked)} /> Include retired</label>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
@@ -214,14 +318,15 @@ export function OverviewWorkspace({
                   <th className="px-4 py-2 font-medium">Component</th>
                   <th className="px-3 py-2 font-medium">Engine</th>
                   <th className="px-3 py-2 font-medium">Coverage</th>
-                  <th className="px-3 py-2 font-medium">Indications</th>
-                  <th className="px-3 py-2 font-medium">Status</th>
+                  <th className="px-3 py-2 font-medium">Remaining</th>
+                  <th className="px-3 py-2 font-medium">Approved</th>
+                  <th className="px-3 py-2 font-medium">Latest indications</th>
+                  <th className="px-3 py-2 font-medium">Lifecycle / coverage</th>
                   <th className="px-4 py-2 text-right font-medium">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1b293f]">
-                {componentStatus.map((comp) => {
-                  const pct = Math.round((comp.inspectedBlades / Math.max(1, comp.bladeCount)) * 100);
+                {visibleComponents.map((comp) => {
                   return (
                     <tr key={comp.componentId} className="hover:bg-[#151f30]/70">
                       <td className="px-4 py-2.5">
@@ -230,34 +335,41 @@ export function OverviewWorkspace({
                       </td>
                       <td className="px-3 py-2.5 font-mono text-slate-300 whitespace-nowrap">{comp.engineSerial}</td>
                       <td className="px-3 py-2.5 font-mono text-slate-200 whitespace-nowrap">
-                        {comp.inspectedBlades}/{comp.bladeCount} ({pct}%)
+                        <CoverageBar progress={comp} />
                       </td>
+                      <td className="px-3 py-2.5 font-mono text-slate-200">{comp.remainingBlades}</td>
+                      <td className="px-3 py-2.5 font-mono text-emerald-400">{comp.approvedBlades}</td>
                       <td className="px-3 py-2.5 font-mono whitespace-nowrap">
                         <span className={comp.indicationsCount > 0 ? 'text-amber-400 font-semibold' : 'text-slate-400'}>
                           {comp.indicationsCount}
                         </span>
                       </td>
                       <td className="px-3 py-2.5 font-mono text-[11px] whitespace-nowrap">
-                        {comp.indicationsCount > 0 ? (
-                          <span className="text-amber-400">▲ Review Req.</span>
-                        ) : comp.totalRecords > 0 ? (
-                          <span className="text-emerald-400">● Active</span>
+                        {comp.lifecycleStatus === 'retired' ? (
+                          <span className="text-slate-400">Retired</span>
+                        ) : comp.bladeCount > 0 && comp.remainingBlades === 0 ? (
+                          <span className="text-sky-300">All slots recorded</span>
+                        ) : comp.inspectedBlades > 0 ? (
+                          <span className="text-amber-300">In progress</span>
                         ) : (
-                          <span className="text-slate-400">○ Awaiting</span>
+                          <span className="text-slate-400">Awaiting inspection</span>
                         )}
+                        <div className="mt-1 text-slate-400">{comp.pendingReviewBlades} pending · {comp.holdBlades} hold · {comp.rejectedBlades} rejected</div>
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         <button
                           type="button"
                           onClick={() => onNavigate('inspection-studio', { componentId: comp.componentId })}
-                          className="text-sky-400 hover:text-sky-300 whitespace-nowrap"
+                          disabled={comp.lifecycleStatus === 'retired'}
+                          className="text-sky-400 hover:text-sky-300 whitespace-nowrap disabled:cursor-not-allowed disabled:text-slate-500"
                         >
-                          Inspect
+                          {comp.lifecycleStatus === 'retired' ? 'Retired' : 'Inspect'}
                         </button>
                       </td>
                     </tr>
                   );
                 })}
+                {visibleComponents.length === 0 && <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-400">No components match the current filters.</td></tr>}
               </tbody>
             </table>
           </div>
