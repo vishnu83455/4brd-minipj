@@ -3,6 +3,27 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 export type LocalCameraStatus = 'idle' | 'starting' | 'active' | 'error';
 type DeviceListStatus = 'checking' | 'ready' | 'unavailable' | 'error';
 
+const CAMERA_RESOLUTIONS = [
+  { id: 'default', label: 'Camera default', width: 0, height: 0 },
+  { id: '720p', label: '1280 × 720 (HD)', width: 1280, height: 720 },
+  { id: '1280x960', label: '1280 × 960 (4:3)', width: 1280, height: 960 },
+  { id: '1080p', label: '1920 × 1080 (Full HD)', width: 1920, height: 1080 },
+  { id: '4k', label: '3840 × 2160 (4K)', width: 3840, height: 2160 },
+] as const;
+type CameraResolutionPreset = typeof CAMERA_RESOLUTIONS[number]['id'];
+
+export interface CameraFrame {
+  dataUrl: string;
+  width: number;
+  height: number;
+  capturedAt: string;
+  deviceLabel: string;
+  encodedBytes: number;
+}
+
+const FRAME_FRESHNESS_MS = 2000;
+const MAX_CAPTURE_BYTES = 10 * 1024 * 1024;
+
 function describeCameraError(error: unknown): string {
   const name = error instanceof Error ? error.name : '';
   switch (name) {
@@ -25,11 +46,16 @@ export function useLocalCamera(enabled = true) {
   const deviceGeneration = useRef(0);
   const activeRef = useRef(false);
   const trackCleanup = useRef<(() => void) | null>(null);
+  const lastFrameAt = useRef<number>(-Infinity);
+  const frameReadyRef = useRef(false);
+  const frameDimensions = useRef<{ width: number; height: number } | null>(null);
   const [status, setStatus] = useState<LocalCameraStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceStatus, setDeviceStatus] = useState<DeviceListStatus>('checking');
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  const [resolutionPreset, setResolutionPreset] = useState<CameraResolutionPreset>('1280x960');
+  const [frameReady, setFrameReady] = useState(false);
   const [activeDeviceLabel, setActiveDeviceLabel] = useState<string | null>(null);
   const [resolution, setResolution] = useState<{ width: number; height: number } | null>(null);
 
@@ -37,6 +63,9 @@ export function useLocalCamera(enabled = true) {
     requestGeneration.current++;
     trackCleanup.current?.();
     trackCleanup.current = null;
+    lastFrameAt.current = -Infinity;
+    frameReadyRef.current = false;
+    frameDimensions.current = null;
     const stream = streamRef.current;
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
@@ -49,6 +78,7 @@ export function useLocalCamera(enabled = true) {
     setError(null);
     setActiveDeviceLabel(null);
     setResolution(null);
+    setFrameReady(false);
   }, [release]);
 
   const refreshDevices = useCallback(async () => {
@@ -99,11 +129,17 @@ export function useLocalCamera(enabled = true) {
     setSelectedDeviceId(id);
   }, [stop]);
 
+  const selectResolution = useCallback((preset: CameraResolutionPreset) => {
+    stop();
+    setResolutionPreset(preset);
+  }, [stop]);
+
   const start = useCallback(async () => {
     if (!activeRef.current || !enabled) return;
     release();
     const generation = requestGeneration.current;
     setStatus('starting');
+    setFrameReady(false);
     setError(null);
     setActiveDeviceLabel(null);
     setResolution(null);
@@ -111,10 +147,11 @@ export function useLocalCamera(enabled = true) {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error('Camera API unavailable. Open the local workstation through localhost or use file upload.');
       }
+      const preset = CAMERA_RESOLUTIONS.find((item) => item.id === resolutionPreset) ?? CAMERA_RESOLUTIONS[0];
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
-          width: { ideal: 1280 }, height: { ideal: 960 },
+          ...(preset.width ? { width: { ideal: preset.width }, height: { ideal: preset.height } } : {}),
           ...(selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : {}),
         },
       });
@@ -137,31 +174,118 @@ export function useLocalCamera(enabled = true) {
         setError('Camera stream ended or the device disconnected. Reconnect it and start the preview again.');
         setActiveDeviceLabel(null);
         setResolution(null);
+        setFrameReady(false);
         void refreshDevices();
       };
       track.addEventListener('ended', ended);
-      trackCleanup.current = () => track.removeEventListener('ended', ended);
+      let lastVideoTime = -1;
+      let frameCallback: number | null = null;
+      const hasFrameCallback = typeof video.requestVideoFrameCallback === 'function';
+      const current = () => activeRef.current && generation === requestGeneration.current;
+      const updateReadiness = () => {
+        if (!current()) return;
+        const hasCurrentFrame = track.readyState === 'live' && !track.muted &&
+          !video.paused && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+          video.videoWidth > 0 && video.videoHeight > 0;
+        // Older browsers do not expose requestVideoFrameCallback; use playhead
+        // progress in that case, not a guessed resolution or stale canvas.
+        if (!hasFrameCallback && hasCurrentFrame && video.currentTime !== lastVideoTime) {
+          lastVideoTime = video.currentTime;
+          lastFrameAt.current = performance.now();
+        }
+        const ready = hasCurrentFrame && performance.now() - lastFrameAt.current <= FRAME_FRESHNESS_MS;
+        if (frameReadyRef.current !== ready) {
+          frameReadyRef.current = ready;
+          setFrameReady(ready);
+        }
+        if (video.videoWidth && video.videoHeight) {
+          const width = video.videoWidth, height = video.videoHeight;
+          if (frameDimensions.current?.width !== width || frameDimensions.current?.height !== height) {
+            frameDimensions.current = { width, height };
+            setResolution(frameDimensions.current);
+          }
+        }
+      };
+      const invalidateFrame = () => {
+        if (!current()) return;
+        lastFrameAt.current = -Infinity;
+        frameReadyRef.current = false;
+        setFrameReady(false);
+        lastVideoTime = video.currentTime;
+      };
+      const onFrame = () => {
+        if (!current()) return;
+        lastFrameAt.current = performance.now();
+        updateReadiness();
+        frameCallback = video.requestVideoFrameCallback(onFrame);
+      };
+      const readinessEvents = ['loadeddata', 'playing', 'resize', 'timeupdate'] as const;
+      const invalidationEvents = ['waiting', 'stalled', 'pause', 'emptied', 'error'] as const;
+      readinessEvents.forEach((name) => video.addEventListener(name, updateReadiness));
+      invalidationEvents.forEach((name) => video.addEventListener(name, invalidateFrame));
+      track.addEventListener('mute', invalidateFrame);
+      track.addEventListener('unmute', updateReadiness);
+      const watchdog = window.setInterval(updateReadiness, 250);
+      trackCleanup.current = () => {
+        window.clearInterval(watchdog);
+        if (frameCallback !== null && typeof video.cancelVideoFrameCallback === 'function') video.cancelVideoFrameCallback(frameCallback);
+        readinessEvents.forEach((name) => video.removeEventListener(name, updateReadiness));
+        invalidationEvents.forEach((name) => video.removeEventListener(name, invalidateFrame));
+        track.removeEventListener('mute', invalidateFrame);
+        track.removeEventListener('unmute', updateReadiness);
+        track.removeEventListener('ended', ended);
+      };
       video.srcObject = stream;
+      if (hasFrameCallback) frameCallback = video.requestVideoFrameCallback(onFrame);
       await video.play();
       if (!activeRef.current || generation !== requestGeneration.current) return;
       if (track.readyState !== 'live') { ended(); return; }
       setActiveDeviceLabel(track.label || 'Selected camera');
       setResolution(video.videoWidth && video.videoHeight ? { width: video.videoWidth, height: video.videoHeight } : null);
       setStatus('active');
+      updateReadiness();
       void refreshDevices(); // labels may become visible after permission
     } catch (err) {
       if (activeRef.current && generation === requestGeneration.current) {
         release();
         setStatus('error');
+        setFrameReady(false);
         setError(describeCameraError(err));
         void refreshDevices();
       }
     }
-  }, [enabled, selectedDeviceId, release, refreshDevices]);
+  }, [enabled, selectedDeviceId, resolutionPreset, release, refreshDevices]);
+
+  const captureFrame = useCallback((): CameraFrame => {
+    const video = videoRef.current;
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!activeRef.current || !video || !track || track.readyState !== 'live' || track.muted ||
+        video.paused || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+        !video.videoWidth || !video.videoHeight || !frameReadyRef.current ||
+        performance.now() - lastFrameAt.current > FRAME_FRESHNESS_MS) {
+      throw new Error('No recent camera frame is available. Wait for a live preview and retry.');
+    }
+    const width = video.videoWidth, height = video.videoHeight;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Unable to initialize the capture canvas.');
+    ctx.drawImage(video, 0, 0, width, height);
+    // Capture native video dimensions; the visible guide overlay is separate DOM.
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+    if (!dataUrl.startsWith('data:image/jpeg;base64,')) throw new Error('Camera frame could not be encoded.');
+    const encoded = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    const encodedBytes = Math.floor(encoded.length * 3 / 4) - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0);
+    if (encodedBytes < 16 || encodedBytes > MAX_CAPTURE_BYTES) {
+      throw new Error('Frame exceeds the local upload limit or could not be encoded. Stop the camera and choose a lower resolution.');
+    }
+    return { dataUrl, width, height, capturedAt: new Date().toISOString(), deviceLabel: track.label || 'Selected camera', encodedBytes };
+  }, []);
 
   return {
     videoRef, status, error, devices, deviceStatus, selectedDeviceId, activeDeviceLabel,
-    resolution, selectDevice, refreshDevices, start, stop,
+    resolution, resolutionPreset, frameReady, selectResolution, selectDevice, refreshDevices, start, stop, captureFrame,
   };
 }
 
@@ -193,6 +317,12 @@ export function LocalCameraDeviceSelector({ camera, disabled = false }: {
             ))}
           </select>
         </label>
+        <label className="min-w-40 flex-1 text-slate-300">
+          Requested resolution
+          <select value={camera.resolutionPreset} disabled={locked} onChange={(event) => camera.selectResolution(event.target.value as CameraResolutionPreset)} className="mt-1 block w-full border border-[#223047] bg-[#080d16] p-2 text-slate-100 disabled:opacity-60">
+            {CAMERA_RESOLUTIONS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+          </select>
+        </label>
         <button type="button" disabled={disabled || camera.deviceStatus === 'checking'} onClick={() => void camera.refreshDevices()} className="border border-[#223047] bg-[#151f30] px-3 py-2 text-slate-200 disabled:opacity-50">Refresh devices</button>
       </div>
       <p className="text-slate-400" aria-live="polite">
@@ -203,8 +333,42 @@ export function LocalCameraDeviceSelector({ camera, disabled = false }: {
           `${camera.devices.length} video input(s) reported. Names and device IDs may be hidden until permission is granted.`}
       </p>
       {missingSelection && <p className="text-amber-300">The selected device is not currently listed. Refresh or choose the system default before retrying.</p>}
-      {camera.status === 'active' && <p className="font-mono text-emerald-400">{camera.activeDeviceLabel}{camera.resolution ? ` · ${camera.resolution.width} × ${camera.resolution.height}` : ''}</p>}
+      {camera.status === 'active' && <p className="font-mono text-emerald-400">{camera.activeDeviceLabel}{camera.resolution ? ` · Actual ${camera.resolution.width} × ${camera.resolution.height}` : ' · Waiting for dimensions'}</p>}
+      <p className="text-[11px] text-slate-400">Resolution is a preference; hardware and browser negotiate the actual stream. Stop the preview to change it.</p>
       {camera.error && <p role="alert" className="text-amber-300">{camera.error}</p>}
+    </div>
+  );
+}
+
+export function LocalCameraPreview({ camera }: { camera: LocalCameraController }) {
+  const [guides, setGuides] = useState(true);
+  const visible = camera.status === 'starting' || camera.status === 'active';
+  const aspect = camera.resolution ? camera.resolution.width / camera.resolution.height : 4 / 3;
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span aria-live="polite" className={camera.frameReady && camera.status === 'active' ? 'font-medium text-emerald-400' : 'text-amber-300'}>
+          {camera.status === 'active' ? (camera.frameReady ? 'Live frame ready' : 'Waiting for a recent frame') : camera.status === 'starting' ? 'Starting camera — allow access if prompted' : 'Camera stopped'}
+        </span>
+        <label className="flex items-center gap-2 text-slate-300"><input type="checkbox" checked={guides} onChange={(event) => setGuides(event.target.checked)} className="accent-sky-500" /> Alignment guides</label>
+      </div>
+      <div className="relative mx-auto w-full overflow-hidden border border-[#223047] bg-[#060a12]" style={{ aspectRatio: aspect, maxWidth: `${Math.round(360 * aspect)}px` }}>
+        <video ref={camera.videoRef} muted playsInline className={`absolute inset-0 h-full w-full object-contain ${visible ? '' : 'invisible'}`} />
+        {camera.status !== 'active' && <div className="absolute inset-0 flex items-center justify-center bg-[#060a12]/90 p-4 text-center text-xs text-slate-400">{camera.status === 'starting' ? 'Waiting for camera feed…' : 'Choose an input and start the camera preview.'}</div>}
+        {camera.status === 'active' && guides && camera.resolution && (
+          <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+            <div className="absolute inset-[12%] border border-dashed border-sky-300/70" />
+            <div className="absolute inset-y-0 left-1/3 border-l border-white/35" />
+            <div className="absolute inset-y-0 left-2/3 border-l border-white/35" />
+            <div className="absolute inset-x-0 top-1/3 border-t border-white/35" />
+            <div className="absolute inset-x-0 top-2/3 border-t border-white/35" />
+            <div className="absolute left-1/2 top-1/2 h-6 w-px -translate-x-1/2 -translate-y-1/2 bg-sky-300" />
+            <div className="absolute left-1/2 top-1/2 h-px w-6 -translate-x-1/2 -translate-y-1/2 bg-sky-300" />
+          </div>
+        )}
+        {camera.status === 'active' && !camera.frameReady && <div className="absolute bottom-2 left-2 bg-[#080d16]/90 px-2 py-1 text-xs text-amber-300">Capture disabled — frame not ready</div>}
+      </div>
+      {guides && <p className="text-[11px] text-slate-400">Use the center mark and frame guides for repeatable positioning. They are visual aids only and are not included in the captured image.</p>}
     </div>
   );
 }
