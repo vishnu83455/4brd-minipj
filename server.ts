@@ -23,6 +23,9 @@ import type {
   DashboardPayload,
   BladeProgress,
   EngineProgress,
+  MaintenanceDashboard,
+  MaintenanceDeadline,
+  MaintenanceDeadlineStatus,
   EngineRecord,
   EngineSectionId,
   InspectionRecord,
@@ -342,6 +345,63 @@ app.post('/api/auth/logout', requireAuth(), (req: AuthedRequest, res) => {
 
 // ---------- Dashboard Overview ----------
 
+function getMaintenanceDashboard(now = new Date()): MaintenanceDashboard {
+  // Interpret due dates in the local workstation calendar, not elapsed hours.
+  const asOfDate = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const asOfMidnight = Date.parse(asOfDate + 'T00:00:00Z');
+  const upcomingDays = 7;
+  const upcomingHours = 25;
+  const rows = db.prepare(`
+    SELECT m.id, m.work_order, m.kind, m.description, m.due_date, m.due_engine_hours,
+           c.id AS component_id, c.component_code, c.name AS component_name, c.lifecycle_status,
+           e.id AS engine_id, e.serial_number AS engine_serial, e.total_hours, e.hours_recorded_at
+    FROM maintenance_orders m
+    JOIN components c ON c.id = m.component_id
+    JOIN engines e ON e.id = c.engine_id
+    WHERE m.status = 'scheduled'
+    ORDER BY m.due_date, m.id
+  `).all() as Array<Record<string, unknown>>;
+
+  const orders: MaintenanceDeadline[] = rows.map((r) => {
+    const dueDate = String(r.due_date);
+    const daysRemaining = (Date.parse(dueDate + 'T00:00:00Z') - asOfMidnight) / 86400000;
+    const dueEngineHours = r.due_engine_hours == null ? null : Number(r.due_engine_hours);
+    const recordedEngineHours = Number(r.total_hours);
+    const hoursRemaining = dueEngineHours == null ? null : dueEngineHours - recordedEngineHours;
+    const deadlineStatus: MaintenanceDeadlineStatus =
+      daysRemaining < 0 || (hoursRemaining != null && hoursRemaining < 0) ? 'overdue' :
+      daysRemaining === 0 || hoursRemaining === 0 ? 'due' :
+      daysRemaining <= upcomingDays || (hoursRemaining != null && hoursRemaining <= upcomingHours) ? 'upcoming' :
+      'scheduled';
+    return {
+      id: Number(r.id),
+      workOrder: String(r.work_order),
+      kind: String(r.kind) as MaintenanceDeadline['kind'],
+      description: String(r.description),
+      engineId: Number(r.engine_id),
+      engineSerial: String(r.engine_serial),
+      componentId: Number(r.component_id),
+      componentCode: String(r.component_code),
+      componentName: String(r.component_name),
+      componentLifecycle: r.lifecycle_status === 'retired' ? 'retired' : 'active',
+      dueDate,
+      daysRemaining,
+      dueEngineHours,
+      recordedEngineHours,
+      hoursRecordedAt: r.hours_recorded_at == null ? null : String(r.hours_recorded_at),
+      hoursRemaining,
+      deadlineStatus,
+    };
+  });
+  const priority = { overdue: 0, due: 1, upcoming: 2, scheduled: 3 };
+  orders.sort((a, b) => priority[a.deadlineStatus] - priority[b.deadlineStatus] ||
+    a.daysRemaining - b.daysRemaining ||
+    (a.hoursRemaining ?? Infinity) - (b.hoursRemaining ?? Infinity) || a.id - b.id);
+  const counts: MaintenanceDashboard['counts'] = { overdue: 0, due: 0, upcoming: 0, scheduled: 0 };
+  for (const order of orders) counts[order.deadlineStatus]++;
+  return { asOfDate, upcomingDays, upcomingHours, counts, orders };
+}
+
 app.get('/api/dashboard', requireAuth(), (_req, res) => {
   const registeredEngines = (db.prepare('SELECT COUNT(*) AS count FROM engines').get() as { count: number }).count;
   const registeredComponents = (db.prepare('SELECT COUNT(*) AS count FROM components').get() as { count: number }).count;
@@ -490,6 +550,7 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
     systemStatus: getWorkstationHealth(),
     componentStatus,
     engineProgress,
+    maintenance: getMaintenanceDashboard(),
     inspectionHistory: historyRows.map((h) => ({
       date: h.date,
       total: Number(h.total),
@@ -525,6 +586,7 @@ app.get('/api/engines', requireAuth(), (_req, res) => {
     status: String(r.status),
     bayLocation: String(r.bay_location),
     totalHours: Number(r.total_hours),
+    hoursRecordedAt: r.hours_recorded_at == null ? null : String(r.hours_recorded_at),
     totalCycles: Number(r.total_cycles),
     notes: String(r.notes),
     createdAt: String(r.created_at),
@@ -715,6 +777,31 @@ app.patch('/api/engines/:id', requireAuth(['admin']), (req: AuthedRequest, res) 
   } catch {res.status(409).json({error:'Correction failed; check duplicate engine serial.'});}
 });
 
+// Explicit, permission-controlled, audit-logged meter updates. Do not
+// extrapolate operating time from wall-clock time.
+app.patch('/api/engines/:id/operating-hours', requireAuth(['admin','inspector']), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const hours = req.body?.totalHours;
+  const reason = String(req.body?.reason ?? '').trim();
+  if (!Number.isSafeInteger(id) || id <= 0 || typeof hours !== 'number' ||
+      !Number.isFinite(hours) || hours < 0 || reason.length < 5 || reason.length > 2000) {
+    res.status(400).json({ error: 'Valid total operating hours and a record source or reason are required.' }); return;
+  }
+  const old = db.prepare('SELECT total_hours, hours_recorded_at FROM engines WHERE id=?').get(id) as
+    { total_hours: number; hours_recorded_at: string | null } | undefined;
+  if (!old) { res.status(404).json({ error: 'Engine not found.' }); return; }
+  if (hours < old.total_hours) {
+    res.status(409).json({ error: 'Recorded operating hours cannot decrease. Reconcile the meter history separately.' }); return;
+  }
+  const recordedAt = new Date().toISOString();
+  db.transaction(() => {
+    db.prepare('UPDATE engines SET total_hours=?, hours_recorded_at=? WHERE id=?').run(hours, recordedAt, id);
+    writeAuditLog(req.authUser!.username, 'ENGINE_HOURS_RECORDED', 'engine', String(id),
+      JSON.stringify({ before: old, after: {total_hours: hours, hours_recorded_at: recordedAt}, reason }));
+  })();
+  res.json({ id, totalHours: hours, hoursRecordedAt: recordedAt });
+});
+
 app.patch('/api/components/:id', requireAuth(['admin']), (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const reason = String(req.body?.reason ?? '').trim();
@@ -882,6 +969,10 @@ app.post('/api/components/:id/maintenance', requireAuth(['inspector','admin']), 
   const kind = String(req.body?.kind ?? '');
   const description = String(req.body?.description ?? '').trim();
   const dueDate = String(req.body?.dueDate ?? '');
+  const dueEngineHours = req.body?.dueEngineHours == null ? null : req.body.dueEngineHours;
+  if (dueEngineHours !== null && (typeof dueEngineHours !== 'number' || !Number.isFinite(dueEngineHours) || dueEngineHours < 0)) {
+    res.status(400).json({ error: 'Operating-hour target must be a non-negative number.' }); return;
+  }
   const parsed = new Date(dueDate + 'T00:00:00Z');
   if (!Number.isSafeInteger(id) || id <= 0 || !workOrder || workOrder.length > 80 || !['inspection','repair','replacement','service'].includes(kind) || description.length < 5 || description.length > 2000 || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0,10) !== dueDate) {
     res.status(400).json({error:'Valid component, work order, activity, description and due date required.'}); return;
@@ -890,8 +981,8 @@ app.post('/api/components/:id/maintenance', requireAuth(['inspector','admin']), 
   if (db.prepare("SELECT id FROM components WHERE id=? AND lifecycle_status='retired'").get(id)) {res.status(409).json({error:'Retired components cannot accept new maintenance orders.'});return;}
   try {
     const orderId = db.transaction(() => {
-      const result = db.prepare('INSERT INTO maintenance_orders(component_id,work_order,kind,description,due_date,created_by,created_at) VALUES(?,?,?,?,?,?,?)').run(id,workOrder,kind,description,dueDate,req.authUser!.username,new Date().toISOString());
-      writeAuditLog(req.authUser!.username,'MAINTENANCE_SCHEDULED','maintenance',String(result.lastInsertRowid),workOrder);
+      const result = db.prepare('INSERT INTO maintenance_orders(component_id,work_order,kind,description,due_date,due_engine_hours,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,workOrder,kind,description,dueDate,dueEngineHours,req.authUser!.username,new Date().toISOString());
+      writeAuditLog(req.authUser!.username,'MAINTENANCE_SCHEDULED','maintenance',String(result.lastInsertRowid),JSON.stringify({workOrder,dueDate,dueEngineHours}));
       return Number(result.lastInsertRowid);
     })();
     res.status(201).json({id:orderId});
