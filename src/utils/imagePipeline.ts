@@ -52,6 +52,19 @@ function qualityOfImage(img: HTMLImageElement, thresholds: QualityThresholds): I
   return evaluateImageQuality(buffer.rgba, width, height, img.naturalWidth, img.naturalHeight, thresholds);
 }
 
+export async function assessSessionPhoto(src: string): Promise<{ quality: ImageQualityMetrics; thumbnail: string }> {
+  const image = await loadLocalImage(src);
+  const quality = qualityOfImage(image, DEFAULT_QUALITY_THRESHOLDS);
+  const scale = Math.min(1, 160 / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Unable to create photo thumbnail.');
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return { quality, thumbnail: canvas.toDataURL('image/jpeg', 0.75) };
+}
+
 export function rgbaBufferToDataUrl(rgba: Uint8ClampedArray, width: number, height: number): string {
   const canvas = document.createElement('canvas');
   canvas.width = width;
