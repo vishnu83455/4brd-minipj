@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
   Video,
   VideoOff,
 } from 'lucide-react';
+import { LocalCameraDeviceSelector, useLocalCamera } from '../components/LocalCameraControls';
 import { OFFLINE_CALIBRATION_SAMPLES, REFERENCE_IMAGE_LIBRARY } from '../constants/assets';
 import { apiRequest } from '../utils/api';
 import { runFullVisualComparison } from '../utils/imagePipeline';
@@ -95,6 +96,7 @@ export function InspectionStudioWorkspace({
   // Capture / Acquisition State
   const [captureMode, setCaptureMode] = useState<'sample' | 'upload' | 'webcam'>('sample');
   const [capturedImageSrc, setCapturedImageSrc] = useState<string>(OFFLINE_CALIBRATION_SAMPLES[0].imageUrl);
+  const [capturedSource, setCapturedSource] = useState<'sample' | 'upload' | 'webcam'>('sample');
   const [capturedIsDataUrl, setCapturedIsDataUrl] = useState<boolean>(false);
   const [defectProfile, setDefectProfile] = useState<DefectProfileType>('leading_edge_nick');
   const [showOverlayBoxes, setShowOverlayBoxes] = useState<boolean>(true);
@@ -109,10 +111,10 @@ export function InspectionStudioWorkspace({
   const [technicianNotes, setTechnicianNotes] = useState('');
 
   // Webcam state
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const [webcamActive, setWebcamActive] = useState(false);
-  const [webcamError, setWebcamError] = useState<string | null>(null);
+  const camera = useLocalCamera(captureMode === 'webcam');
+  const webcamActive = camera.status === 'active';
+  const webcamStarting = camera.status === 'starting';
+  const [captureError, setCaptureError] = useState<string | null>(null);
 
   // Real-time CV analysis state
   const [analyzing, setAnalyzing] = useState(false);
@@ -163,56 +165,29 @@ export function InspectionStudioWorkspace({
     executeAnalysis();
   }, [executeAnalysis]);
 
-  // Cleanup webcam stream on unmount or mode switch
-  const stopWebcam = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    setWebcamActive(false);
-  }, []);
-
-  useEffect(() => {
-    return () => stopWebcam();
-  }, [stopWebcam]);
-
-  const startWebcam = async () => {
-    setWebcamError(null);
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setWebcamError('Browser webcam API unavailable on this workstation. Use Upload Image or Offline Calibration Sample.');
+  const handleCaptureFromWebcam = () => {
+    const video = camera.videoRef.current;
+    if (!video || !webcamActive || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
+      setCaptureError('Camera frame is not ready. Wait for the preview and retry.');
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 960 } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      setWebcamActive(true);
-    } catch {
-      setWebcamError('No local camera detected or permission denied. Switch to Upload Image or Offline Calibration Sample.');
-      setWebcamActive(false);
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Unable to initialize image capture.');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      setCapturedImageSrc(dataUrl);
+      setCapturedSource('webcam');
+      setCapturedIsDataUrl(true);
+      setDefectProfile('nominal');
+      setSavedRecord(null);
+      setCaptureError(null);
+    } catch (err) {
+      setCaptureError(err instanceof Error ? err.message : 'Unable to capture the camera frame.');
     }
-  };
-
-  const handleCaptureFromWebcam = () => {
-    if (!videoRef.current || !webcamActive) return;
-    const video = videoRef.current;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 800;
-    canvas.height = video.videoHeight || 600;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-    setCapturedImageSrc(dataUrl);
-    setCapturedIsDataUrl(true);
-    setDefectProfile('nominal');
-    setSavedRecord(null);
   };
 
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
@@ -226,6 +201,7 @@ export function InspectionStudioWorkspace({
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setCapturedImageSrc(reader.result);
+        setCapturedSource('upload');
         setCapturedIsDataUrl(true);
         setSavedRecord(null);
         setSaveError(null);
@@ -261,6 +237,10 @@ export function InspectionStudioWorkspace({
     }
     if (!effectiveSerial.trim()) {
       setSaveError('Component serial number is required.');
+      return;
+    }
+    if (capturedSource !== captureMode) {
+      setSaveError('Acquire an image in the selected capture mode before saving. The preview is from a different source.');
       return;
     }
     if (!qualityMetrics || !diffAnalysis) {
@@ -304,9 +284,9 @@ export function InspectionStudioWorkspace({
             shift,
             lightingCondition,
             captureSource:
-              captureMode === 'webcam'
+              capturedSource === 'webcam'
                 ? 'webcam'
-                : captureMode === 'upload'
+                : capturedSource === 'upload'
                   ? 'upload'
                   : 'calibration_sample',
             magnification,
@@ -527,7 +507,7 @@ export function InspectionStudioWorkspace({
               <button
                 type="button"
                 onClick={() => {
-                  stopWebcam();
+                  camera.stop();
                   setCaptureMode('sample');
                 }}
                 className={`border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
@@ -541,6 +521,7 @@ export function InspectionStudioWorkspace({
               <button
                 type="button"
                 onClick={() => {
+                  setCaptureError(null);
                   setCaptureMode('webcam');
                 }}
                 className={`flex items-center gap-1 border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
@@ -555,7 +536,7 @@ export function InspectionStudioWorkspace({
               <button
                 type="button"
                 onClick={() => {
-                  stopWebcam();
+                  camera.stop();
                   setCaptureMode('upload');
                 }}
                 className={`flex items-center gap-1 border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
@@ -579,10 +560,10 @@ export function InspectionStudioWorkspace({
                     Local Optical Borescope / Bench Camera Feed
                   </span>
                   <div className="flex items-center gap-2">
-                    {!webcamActive ? (
+                    {!webcamActive && !webcamStarting ? (
                       <button
                         type="button"
-                        onClick={startWebcam}
+                        onClick={() => { setCaptureError(null); void camera.start(); }}
                         className="flex items-center gap-1.5 border border-sky-500 bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
                       >
                         <Video className="h-3.5 w-3.5" />
@@ -593,26 +574,29 @@ export function InspectionStudioWorkspace({
                         <button
                           type="button"
                           onClick={handleCaptureFromWebcam}
-                          className="flex items-center gap-1.5 border border-emerald-500 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                          disabled={!webcamActive}
+                          className="flex items-center gap-1.5 border border-emerald-500 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                         >
                           <Camera className="h-3.5 w-3.5" />
                           Capture Image
                         </button>
                         <button
                           type="button"
-                          onClick={stopWebcam}
+                          onClick={camera.stop}
                           className="flex items-center gap-1.5 border border-[#223047] bg-[#151f30] px-3 py-1.5 text-xs text-slate-300 hover:text-white"
                         >
                           <VideoOff className="h-3.5 w-3.5" />
-                          Stop Feed
+                          {webcamStarting ? 'Cancel startup' : 'Stop feed'}
                         </button>
                       </>
                     )}
                   </div>
                 </div>
+                <LocalCameraDeviceSelector camera={camera} disabled={saving} />
+                {captureError && <p role="alert" className="text-xs text-amber-300">{captureError}</p>}
                 <div className="relative aspect-[16/9] max-h-52 w-full overflow-hidden border border-[#223047] bg-[#060a12]">
                   <video
-                    ref={videoRef}
+                    ref={camera.videoRef}
                     playsInline
                     muted
                     className={`h-full w-full object-contain ${webcamActive ? 'block' : 'hidden'}`}
@@ -620,11 +604,7 @@ export function InspectionStudioWorkspace({
                   {!webcamActive && (
                     <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-slate-400">
                       <Camera className="mb-2 h-6 w-6 text-slate-500" />
-                      {webcamError ? (
-                        <span className="text-amber-400">{webcamError}</span>
-                      ) : (
-                        <span>Click &ldquo;Start Camera Preview&rdquo; to activate local USB/borescope video stream.</span>
-                      )}
+                      {webcamStarting ? <span>Starting camera — allow access if prompted.</span> : <span>Choose a camera and start the preview. Stop the feed before switching inputs.</span>}
                     </div>
                   )}
                 </div>
@@ -663,6 +643,7 @@ export function InspectionStudioWorkspace({
                         type="button"
                         onClick={() => {
                           setCapturedImageSrc(sample.imageUrl);
+                          setCapturedSource('sample');
                           setCapturedIsDataUrl(false);
                           setDefectProfile(sample.defectProfile);
                           setSerialNumber(sample.suggestedSerial);
@@ -687,7 +668,7 @@ export function InspectionStudioWorkspace({
           <div className="flex flex-1 flex-col p-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-mono text-[11px] text-slate-300">
-                ACTIVE CAPTURE PREVIEW · {effectiveSerial || 'UNSET'}
+                ACTIVE CAPTURE PREVIEW · {effectiveSerial || 'UNSET'} · {capturedSource === 'sample' ? 'CALIBRATION SAMPLE' : capturedSource === 'upload' ? 'FILE UPLOAD' : 'WEBCAM'}
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -717,6 +698,7 @@ export function InspectionStudioWorkspace({
               </div>
             </div>
 
+            {capturedSource !== captureMode && <p className="mb-2 text-xs text-amber-300">Preview contains an earlier image from another capture mode. Acquire a new image before saving.</p>}
             <div className={`grid flex-1 gap-3 ${showRefSplit ? 'grid-cols-2' : 'grid-cols-1'}`}>
               {showRefSplit && (
                 <div className="relative overflow-hidden border border-[#223047] bg-[#080d16]">
@@ -922,7 +904,7 @@ export function InspectionStudioWorkspace({
             <button
               type="button"
               onClick={handleSaveEvidence}
-              disabled={saving || analyzing}
+              disabled={saving || analyzing || capturedSource !== captureMode}
               className="flex w-full items-center justify-center gap-2 border border-sky-500 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
