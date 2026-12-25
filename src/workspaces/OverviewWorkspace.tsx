@@ -9,7 +9,7 @@ import {
   YAxis,
 } from 'recharts';
 import { ArrowRight, RefreshCw } from 'lucide-react';
-import type { BladeProgress, DashboardPayload, HealthMonitorState, WorkspaceId } from '../types';
+import type { BladeProgress, DashboardPayload, HealthMonitorState, MaintenanceDashboard, MaintenanceDeadlineStatus, WorkspaceId } from '../types';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 
 interface OverviewWorkspaceProps {
@@ -45,6 +45,81 @@ function CoverageBar({ progress }: { progress: BladeProgress }) {
         ))}
       </div>
     </div>
+  );
+}
+
+const DEADLINE_LABELS: Record<MaintenanceDeadlineStatus, { label: string; tone: string }> = {
+  overdue: { label: 'Overdue', tone: 'text-rose-400' },
+  due: { label: 'Due now', tone: 'text-amber-300' },
+  upcoming: { label: 'Upcoming', tone: 'text-sky-300' },
+  scheduled: { label: 'Scheduled', tone: 'text-slate-300' },
+};
+
+function MaintenanceDeadlines({ maintenance, onOpen }: {
+  maintenance: MaintenanceDashboard;
+  onOpen: (componentId: number) => void;
+}) {
+  const [filter, setFilter] = useState<MaintenanceDeadlineStatus | 'all'>('all');
+  const [engine, setEngine] = useState('all');
+  const engineOptions = Array.from(new Map(maintenance.orders.map((order) => [String(order.engineId), order.engineSerial])));
+  const selectedEngine = engineOptions.some(([id]) => id === engine) ? engine : 'all';
+  const visible = maintenance.orders.filter((order) =>
+    (filter === 'all' || order.deadlineStatus === filter) && (selectedEngine === 'all' || String(order.engineId) === selectedEngine)
+  );
+  const formatHours = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 3 });
+  return (
+    <section className="border border-[#223047] bg-[#0f1724]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#223047] px-4 py-3">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-100">Maintenance Deadlines</h2>
+          <p className="mt-1 text-xs text-slate-400">Open work orders · as of {maintenance.asOfDate} (workstation date)</p>
+        </div>
+        <label className="flex items-center gap-2 text-xs text-slate-300">
+          Engine
+          <select value={selectedEngine} onChange={(event) => setEngine(event.target.value)} className="border border-[#223047] bg-[#151f30] px-2 py-1.5 text-slate-100">
+            <option value="all">All engines</option>
+            {engineOptions.map(([id, serial]) => <option key={id} value={id}>{serial}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="grid grid-cols-2 gap-2 border-b border-[#223047] p-4 sm:grid-cols-5">
+        <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')} className={`border p-3 text-left ${filter === 'all' ? 'border-sky-500' : 'border-[#223047]'}`}>
+          <div className="text-xs text-slate-400">All open orders</div>
+          <div className="mt-1 font-mono text-xl text-slate-100">{maintenance.orders.length}</div>
+        </button>
+        {(Object.keys(DEADLINE_LABELS) as MaintenanceDeadlineStatus[]).map((status) => (
+          <button key={status} type="button" aria-pressed={filter === status} onClick={() => setFilter(status)} className={`border p-3 text-left ${filter === status ? 'border-sky-500' : 'border-[#223047]'}`}>
+            <div className="text-xs text-slate-400">{DEADLINE_LABELS[status].label}</div>
+            <div className={`mt-1 font-mono text-xl ${DEADLINE_LABELS[status].tone}`}>{maintenance.counts[status]}</div>
+          </button>
+        ))}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-[#223047] bg-[#0b1220] text-slate-400">
+            <tr>{['Work order', 'Engine / component', 'Calendar deadline', 'Operating-hour deadline', 'Deadline status', 'Action'].map((label) => <th key={label} scope="col" className="whitespace-nowrap px-4 py-2 font-medium">{label}</th>)}</tr>
+          </thead>
+          <tbody className="divide-y divide-[#1b293f]">
+            {visible.map((order) => (
+              <tr key={order.id} className="hover:bg-[#151f30]/70">
+                <td className="max-w-64 px-4 py-3"><div className="break-words font-mono font-semibold text-slate-100">{order.workOrder}</div><div className="mt-1 capitalize text-slate-400">{order.kind}</div><div className="mt-1 break-words text-slate-300">{order.description}</div></td>
+                <td className="px-4 py-3"><div className="font-mono text-slate-100">{order.engineSerial}</div><div className="mt-1 text-slate-300">{order.componentCode} · {order.componentName}</div>{order.componentLifecycle === 'retired' && <div className="mt-1 text-amber-300">Retired component · order still open</div>}</td>
+                <td className="whitespace-nowrap px-4 py-3"><div className="font-mono text-slate-100">{order.dueDate}</div><div className={order.daysRemaining < 0 ? 'text-rose-400' : 'text-slate-400'}>{order.daysRemaining < 0 ? `${Math.abs(order.daysRemaining)} days past due` : order.daysRemaining === 0 ? 'Due today' : `${order.daysRemaining} days remaining`}</div></td>
+                <td className="px-4 py-3">{order.dueEngineHours == null ? <span className="text-slate-400">Not specified</span> : <>
+                  <div className="whitespace-nowrap font-mono text-slate-200">{formatHours(order.recordedEngineHours)} / {formatHours(order.dueEngineHours)} h</div>
+                  <div className={order.hoursRemaining! < 0 ? 'text-rose-400' : 'text-slate-300'}>{order.hoursRemaining! < 0 ? `${formatHours(Math.abs(order.hoursRemaining!))} h past target` : order.hoursRemaining === 0 ? 'Target reached' : `${formatHours(order.hoursRemaining!)} h remaining`}</div>
+                  <div className="mt-1 text-slate-400">{order.hoursRecordedAt ? `Meter logged ${new Date(order.hoursRecordedAt).toLocaleString()}` : 'Meter log timestamp unavailable'}</div>
+                </>}</td>
+                <td className={`whitespace-nowrap px-4 py-3 font-medium ${DEADLINE_LABELS[order.deadlineStatus].tone}`}>{DEADLINE_LABELS[order.deadlineStatus].label}</td>
+                <td className="whitespace-nowrap px-4 py-3"><button type="button" onClick={() => onOpen(order.componentId)} className="text-sky-400 hover:text-sky-300">Open component</button></td>
+              </tr>
+            ))}
+            {visible.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No open work orders match this view.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-[#223047] px-4 py-3 text-[11px] text-slate-400">Upcoming = within {maintenance.upcomingDays} days or {maintenance.upcomingHours} recorded operating hours. The earlier deadline controls. These are planning alerts, not engineering severity or serviceability determinations. Refresh data after changes; hour alerts depend on recorded meter accuracy.</p>
+    </section>
   );
 }
 
@@ -235,6 +310,8 @@ export function OverviewWorkspace({
           <span>Coverage records inspection activity, not airworthiness or maintenance release.</span>
         </div>
       </section>
+
+      <MaintenanceDeadlines maintenance={dashboard.maintenance} onOpen={(componentId) => onNavigate('engine-explorer', { componentId })} />
 
       {/* Middle Row: Inspection History Chart + Local System Status */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
