@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Box, Columns2, Flame, Layers, ScanEye } from 'lucide-react';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
+import { DefectClassificationCard } from '../components/DefectClassificationCard';
 import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
@@ -39,7 +40,7 @@ export function DifferenceExplorerWorkspace({
   const [thresholdSelection, setThresholdSelection] = useState<{ id: number; value: number } | null>(null);
   const liveThreshold = thresholdSelection && thresholdSelection.id === activeInspection?.id ? thresholdSelection.value : activeInspection?.diffAnalysis.thresholdUsed ?? 48;
   type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
-  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, activeInspection.diffAnalysis.pixelDifference?.profile, activeInspection.diffAnalysis.regionDetection?.profile, activeInspection.diffAnalysis.boxProfile, activeInspection.diffAnalysis.heatmap?.profile, liveThreshold]) : '';
+  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, activeInspection.diffAnalysis.pixelDifference?.profile, activeInspection.diffAnalysis.regionDetection?.profile, activeInspection.diffAnalysis.boxProfile, activeInspection.diffAnalysis.heatmap?.profile, activeInspection.diffAnalysis.classification?.profile, liveThreshold]) : '';
   const [live, setLive] = useState<{ key: string; result: Comparison | null; error: string | null; pending: boolean } | null>(null);
   const current = live?.key === key ? live : null;
   const computing = !!activeInspection && (!current || current.pending);
@@ -60,7 +61,8 @@ export function DifferenceExplorerWorkspace({
       activeInspection.diffAnalysis.pixelDifference?.profile ?? 'legacy-delta',
       activeInspection.diffAnalysis.regionDetection?.profile ?? 'legacy-regions',
       activeInspection.diffAnalysis.boxProfile ?? 'legacy-boxes',
-      activeInspection.diffAnalysis.heatmap?.profile ?? 'legacy-heatmap'
+      activeInspection.diffAnalysis.heatmap?.profile ?? 'legacy-heatmap',
+      activeInspection.diffAnalysis.classification?.profile ?? 'legacy-classification'
     )
       .then((result) => {
         if (!cancelled) setLive({ key, result, error: null, pending: false });
@@ -340,6 +342,7 @@ export function DifferenceExplorerWorkspace({
 
           {current?.error && <p role="alert" className="text-xs text-amber-300">Live comparison unavailable: {current.error} Showing archived metrics.</p>}
           <PixelDifferenceDetails diff={displayedDiff} />
+          <DefectClassificationCard classification={displayedDiff.classification} recorded={showArchivedHeatmap || !liveDiff} />
           <RegionDetectionDetails diff={displayedDiff} />
           <p className="text-xs text-slate-400">{!showArchivedHeatmap && liveDiff ? 'Live experimental recomputation' : 'Archived comparison metrics'} · {displayedDiff.preprocessing?.profile ?? 'Legacy preprocessing'}</p>
           <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-xs">

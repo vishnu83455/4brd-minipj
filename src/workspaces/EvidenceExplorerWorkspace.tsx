@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Eye, FileText, ScanEye, Search } from 'lucide-react';
+import { DefectClassificationCard } from '../components/DefectClassificationCard';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
 import { ArchivedPhotoSet } from '../components/ArchivedPhotoSet';
@@ -239,6 +240,7 @@ export function EvidenceExplorerWorkspace({
                 <EvidenceImage key={activeRecord.id + ':reference:' + activeRecord.referenceImageUrl} url={activeRecord.referenceImageUrl} label={`Reference for ${activeRecord.recordCode}`} />
               </div>
               {activeRecord.diffAnalysis.boxProfile && <details className="space-y-2 text-xs"><summary className="cursor-pointer text-sky-300">View archived defect boxes</summary><DefectBoxExplorer key={activeRecord.id} diff={activeRecord.diffAnalysis} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} /></details>}
+              <DefectClassificationCard classification={activeRecord.diffAnalysis.classification} recorded />
               {activeRecord.photoSet?.heatmap ? <details className="space-y-2 text-xs"><summary className="cursor-pointer text-sky-300">View archived difference heatmap</summary><DifferenceHeatmapViewer key={activeRecord.id} diff={activeRecord.diffAnalysis} heatmapUrl={activeRecord.photoSet.heatmap.imageUrl} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} archived={activeRecord.photoSet.heatmap} /></details> : <p className="text-xs text-slate-400">No stored heatmap derivative (legacy record).</p>}
               {evidenceIssues.filter((issue) => issue.inspectionId === activeRecord.id).map((issue) => (
                 <p key={`${issue.field}-${issue.photoId ?? ''}`} role="status" className="border border-amber-500/30 bg-amber-950/20 p-2 text-amber-300">{issue.field === 'captured_image' ? 'Captured image' : issue.field === 'additional_photo' ? `Additional photo (${issue.angle ?? 'view'})` : issue.field === 'difference_heatmap' ? 'Difference heatmap' : 'Reference image'}: {issue.status.replace(/_/g, ' ')} at last dashboard check.</p>

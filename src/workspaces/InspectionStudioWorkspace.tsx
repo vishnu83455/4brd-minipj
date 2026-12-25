@@ -13,6 +13,7 @@ import {
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
+import { DefectClassificationCard } from '../components/DefectClassificationCard';
 import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
@@ -147,7 +148,7 @@ export function InspectionStudioWorkspace({
   const sessionSignature = JSON.stringify(session.photos.map((photo) => [photo.id, photo.revision, photo.angle, photo.quality]));
   const qualityWarned = qualityMetrics?.overallStatus === 'warning' || referenceQuality?.overallStatus === 'warning' || otherPhotos.some((photo) => photo.quality?.overallStatus === 'warning');
   const warningReason = result && warningAcknowledgement?.result === result && warningAcknowledgement.signature === sessionSignature ? warningAcknowledgement.reason : '';
-  const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && !!result.diff.pixelDifference && !!result.diff.regionDetection && result.diff.boxProfile === 'mapped-boxes-v1' && !!result.diff.heatmap && !!result.heatmapDataUrl && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
+  const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && !!result.diff.pixelDifference && !!result.diff.regionDetection && result.diff.boxProfile === 'mapped-boxes-v1' && !!result.diff.heatmap && !!result.diff.classification && !!result.heatmapDataUrl && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
   const diffAnalysis = result && !qualityFailed ? result.diff : null;
   const analyzing = Boolean(referenceImageUrl && capturedImageSrc && (!currentAnalysis || currentAnalysis.pending));
   const analysisError = currentAnalysis?.error ?? null;
@@ -808,6 +809,7 @@ export function InspectionStudioWorkspace({
               {showOverlayBoxes && diffAnalysis?.boxProfile === 'mapped-boxes-v1' && <DefectBoxExplorer key={primaryKey + ':' + differenceThreshold + ':' + analysisRevision} diff={diffAnalysis} referenceUrl={referenceImageUrl} captureUrl={capturedImageSrc} />}
               {diffAnalysis?.preprocessing && result && <PreprocessingDetails diff={diffAnalysis} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes={showOverlayBoxes && !diffAnalysis.boxProfile} />}
               {diffAnalysis && <PixelDifferenceDetails diff={diffAnalysis} />}
+              {diffAnalysis && <DefectClassificationCard classification={diffAnalysis.classification} recorded={!!savedRecord} />}
               {diffAnalysis && <RegionDetectionDetails diff={diffAnalysis} />}
               {diffAnalysis?.heatmap && result && <details className="space-y-2 text-xs"><summary className="cursor-pointer text-sky-300">View difference heatmap</summary><DifferenceHeatmapViewer key={primaryKey + ':' + differenceThreshold + ':' + (savedRecord?.id ?? 'live')} diff={savedRecord?.photoSet?.heatmap ? savedRecord.diffAnalysis : diffAnalysis} heatmapUrl={savedRecord?.photoSet?.heatmap?.imageUrl ?? result.heatmapDataUrl} referenceUrl={savedRecord?.photoSet?.heatmap ? savedRecord.referenceImageUrl : referenceImageUrl} captureUrl={savedRecord?.photoSet?.heatmap ? savedRecord.capturedImageUrl : capturedImageSrc} archived={savedRecord?.photoSet?.heatmap} /></details>}
               {diffAnalysis && (

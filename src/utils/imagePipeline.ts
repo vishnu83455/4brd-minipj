@@ -7,6 +7,7 @@ import {
 } from './cvAnalysis';
 import type { DifferenceAnalysisResult, ImageQualityMetrics } from '../types';
 import { prepareComparisonPair } from './imagePreprocessing';
+import { classifyDefect } from './defectClassifier';
 import { registerCapture, RegistrationError } from './imageRegistration';
 
 export interface LoadedImageBuffer {
@@ -89,7 +90,8 @@ export async function runFullVisualComparison(
   pixelProfile: 'direct-pixel-v1' | 'legacy-delta' = 'direct-pixel-v1',
   regionProfile: 'silhouette-regions-v1' | 'legacy-regions' = 'silhouette-regions-v1',
   boxProfile: 'mapped-boxes-v1' | 'legacy-boxes' = 'mapped-boxes-v1',
-  heatmapProfile: 'direct-heatmap-v1' | 'legacy-heatmap' = 'direct-heatmap-v1'
+  heatmapProfile: 'direct-heatmap-v1' | 'legacy-heatmap' = 'direct-heatmap-v1',
+  classificationProfile: 'rule-classifier-v1' | 'legacy-classification' = 'rule-classifier-v1'
 ): Promise<{
   quality: ImageQualityMetrics;
   referenceQuality: ImageQualityMetrics;
@@ -124,11 +126,13 @@ export async function runFullVisualComparison(
   );
 
   const heatmapDataUrl = rgbaBufferToDataUrl(heatmapRgba, capBuf.width, capBuf.height);
+  const diff: DifferenceAnalysisResult = prepared ? { ...analysis, preprocessing: prepared.summary } : analysis;
+  if (classificationProfile === 'rule-classifier-v1' && diff.regionDetection) diff.classification = classifyDefect(diff, referenceQuality, quality);
 
   return {
     quality,
     referenceQuality,
-    diff: prepared ? { ...analysis, preprocessing: prepared.summary } : analysis,
+    diff,
     heatmapDataUrl,
     preparedReferenceUrl: prepared ? rgbaBufferToDataUrl(refBuf.rgba, refBuf.width, refBuf.height) : undefined,
     preparedCaptureUrl: prepared ? rgbaBufferToDataUrl(capBuf.rgba, capBuf.width, capBuf.height) : undefined,

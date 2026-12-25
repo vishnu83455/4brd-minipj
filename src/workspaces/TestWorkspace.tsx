@@ -3,6 +3,7 @@ import { FlaskConical, Play, RotateCcw } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
+import { DefectClassificationCard } from '../components/DefectClassificationCard';
 import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
@@ -132,11 +133,12 @@ function PhysicalBladeTest() {
         {qualityPair && <div className="grid gap-3 md:grid-cols-2"><ImageQualityCard title="Reference image quality" quality={qualityPair.reference} /><ImageQualityCard title="Inspection image quality" quality={qualityPair.capture} /></div>}
         {result && <div className="space-y-2">
           <PixelDifferenceDetails diff={result.diff} />
+          <DefectClassificationCard classification={result.diff.classification} />
           <RegionDetectionDetails diff={result.diff} />
           {result.diff.boxProfile && <DefectBoxExplorer key={session.primary?.id + ':' + session.primary?.revision + ':' + threshold} diff={result.diff} referenceUrl={reference} captureUrl={capture} />}
           <PreprocessingDetails diff={result.diff} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes={!result.diff.boxProfile} />
           <p className="text-xs">Image quality: {result.quality.overallStatus} · SSIM: {(result.diff.ssimScore*100).toFixed(2)}% · Localized regions: {result.diff.regionDetection?.totalRegions ?? result.diff.indications.length} · Changed pixels: {result.diff.changedPixelPercent}%</p>
-          <p className="text-xs text-amber-300">{result.diff.indications.length ? 'Visual differences require review.' : 'No regions exceeded the selected threshold; this does not establish absence of damage.'}</p>
+          <p className="text-xs text-amber-300">Classification is experimental and applies only to the compared primary photo. Inspect all views manually.</p>
           {(result.referenceQuality.overallStatus === 'warning' || result.quality.overallStatus === 'warning') && <p className="text-xs text-amber-300">Comparison shown for experimental evaluation only; inspect the quality warning before interpreting differences.</p>}
           {result.diff.heatmap && <DifferenceHeatmapViewer key={session.primary?.id + ':' + threshold} diff={result.diff} heatmapUrl={result.heatmapDataUrl} referenceUrl={reference} captureUrl={capture} />}
         </div>}
@@ -294,6 +296,7 @@ export function TestWorkspace() {
 
           {currentBench?.error && <p role="alert" className="text-xs text-amber-300">{currentBench.error}</p>}
           {diff && <PixelDifferenceDetails diff={diff} />}
+          {diff && <DefectClassificationCard classification={diff.classification} />}
           {diff && <RegionDetectionDetails diff={diff} />}
           {diff?.boxProfile && testImageUrl && <DefectBoxExplorer key={benchKey} diff={diff} referenceUrl={LOCAL_BLADE_ASSETS.hptReference} captureUrl={testImageUrl} />}
           {diff && currentBench?.result && <PreprocessingDetails diff={diff} referenceUrl={currentBench.result.preparedReferenceUrl} captureUrl={currentBench.result.preparedCaptureUrl} alignedCaptureUrl={currentBench.result.alignedCaptureUrl} showBoxes={!diff.boxProfile} />}

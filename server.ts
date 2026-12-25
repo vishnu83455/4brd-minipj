@@ -6,6 +6,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { LOCAL_BLADE_ASSETS } from './src/constants/assets';
 import { inspectImageBytes, MAX_IMAGE_BYTES } from './src/utils/imageValidation';
+import { isConsistentClassification } from './src/utils/defectClassifier';
 import { isConsistentHeatmap } from './src/utils/differenceHeatmap';
 import { isConsistentMappedBoxes } from './src/utils/defectBoxes';
 import { isConsistentRegionDetection } from './src/utils/regionDetection';
@@ -1422,6 +1423,9 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   if (!isConsistentQualityAssessment(qualityMetrics) || !isConsistentQualityAssessment(referenceQuality)) {
     res.status(400).json({ error: 'Current, consistent optical quality assessments are required for both images.' });
     return;
+  }
+  if (!isConsistentClassification(diffAnalysis, referenceQuality, qualityMetrics)) {
+    res.status(400).json({ error: 'A consistent current experimental classification is required. Recompute the inspection before archiving.' }); return;
   }
   if (qualityMetrics.overallStatus === 'fail' || referenceQuality.overallStatus === 'fail') {
     res.status(400).json({ error: 'Failed quality assessment: retake or replace the affected image before saving.' });

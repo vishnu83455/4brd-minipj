@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { CheckCircle2, ClipboardCheck, ShieldAlert } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { DefectClassificationCard } from '../components/DefectClassificationCard';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
 import { ArchivedPhotoSet } from '../components/ArchivedPhotoSet';
@@ -222,6 +223,7 @@ export function InspectorReviewWorkspace({
 
               {activeRecord.diffAnalysis.boxProfile ? <DefectBoxExplorer key={activeRecord.id} diff={activeRecord.diffAnalysis} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} /> : <p className="text-xs text-slate-400">Legacy indication coordinates are not projected on the original capture. Open Difference Explorer for the recorded comparison.</p>}
 
+              <DefectClassificationCard classification={activeRecord.diffAnalysis.classification} recorded />
               {activeRecord.photoSet?.heatmap ? <details className="space-y-2 text-xs"><summary className="cursor-pointer text-sky-300">View archived difference heatmap</summary><DifferenceHeatmapViewer key={activeRecord.id} diff={activeRecord.diffAnalysis} heatmapUrl={activeRecord.photoSet.heatmap.imageUrl} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} archived={activeRecord.photoSet.heatmap} /></details> : <p className="text-xs text-slate-400">No stored heatmap derivative (legacy record).</p>}
               {/* Quantitative Metrics */}
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">

@@ -223,7 +223,24 @@ export interface DifferenceHeatmapSummary {
   bins: [number, number, number, number];
 }
 
+export type DemoDefectClass = 'intact_candidate' | 'damaged_candidate' | 'inconclusive';
+export type CandidateDefectType = 'boundary_material_loss' | 'internal_material_loss' | 'material_displacement' | 'surface_change' | 'unclassified';
+export interface DefectClassificationSummary {
+  profile: 'rule-classifier-v1';
+  demoClass: DemoDefectClass;
+  finding: 'no_damage_indicated' | 'suspected_missing_material' | 'suspected_displaced_material' | 'suspected_surface_change' | 'mixed_visual_changes' | 'inconclusive';
+  confidence: 'low' | 'moderate' | 'high';
+  calibration: 'unvalidated_heuristic';
+  reasons: string[];
+  referenceQuality: ImageQualityMetrics['overallStatus'];
+  captureQuality: ImageQualityMetrics['overallStatus'];
+  thresholds: { minimumMaterialPixels: number; minimumSurfacePixels: number };
+  significantCandidates: { missingMaterial: boolean; addedMaterial: boolean; surfaceChange: boolean };
+  regionClasses: Array<{ indicationId: string; type: CandidateDefectType }>;
+}
+
 export interface DifferenceAnalysisResult {
+  classification?: DefectClassificationSummary;
   heatmap?: DifferenceHeatmapSummary;
   boxProfile?: 'mapped-boxes-v1';
   regionDetection?: RegionDetectionSummary;
