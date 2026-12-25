@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Eye, FileText, ScanEye, Search } from 'lucide-react';
+import { ImageQualityCard } from '../components/ImageQualityCard';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 import type { EvidenceIssue, InspectionRecord, InspectionStatus, RecordedCaptureSource } from '../types';
 
@@ -250,7 +251,7 @@ export function EvidenceExplorerWorkspace({
                 </div>
                 <div className="flex justify-between px-3 py-2">
                   <span className="text-slate-400">Optical Quality</span>
-                  <span className="text-emerald-400 uppercase">
+                  <span className={`uppercase ${activeRecord.qualityMetrics.overallStatus === 'pass' ? 'text-emerald-400' : activeRecord.qualityMetrics.overallStatus === 'warning' ? 'text-amber-300' : 'text-rose-400'}`}>
                     {activeRecord.qualityMetrics.overallStatus} (Var {activeRecord.qualityMetrics.sharpnessVariance})
                   </span>
                 </div>
@@ -263,6 +264,13 @@ export function EvidenceExplorerWorkspace({
                   <span className="text-slate-200">{activeRecord.reviewedBy ?? 'Pending'}</span>
                 </div>
               </div>
+
+              <details className="space-y-2 border border-[#223047] bg-[#0b1220] p-3 text-xs">
+                <summary className="cursor-pointer font-medium text-slate-200">Recorded image quality details</summary>
+                <ImageQualityCard title="Captured image quality" quality={activeRecord.qualityMetrics} />
+                {activeRecord.metadata?.referenceQuality ? <ImageQualityCard title="Reference image quality" quality={activeRecord.metadata.referenceQuality} /> : <p className="text-slate-400">Reference assessment not recorded (legacy record).</p>}
+              </details>
+              {activeRecord.metadata?.qualityWarningAcknowledged && <div className="space-y-1 border border-amber-500/40 bg-amber-950/20 p-3 text-xs text-amber-200"><p className="font-semibold">Operator continued with a quality warning</p><p className="break-words">{activeRecord.metadata.qualityWarningReason || 'Reason not recorded.'}</p></div>}
 
               {activeRecord.metadata.technicianNotes && (
                 <div className="border border-[#223047] bg-[#0b1220] p-2.5 text-[11px] text-slate-300">
