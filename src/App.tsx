@@ -216,7 +216,7 @@ export default function App() {
     }
     if (context?.inspectionId !== undefined) {
       setFocusedInspectionId(context.inspectionId);
-    } else if (workspace === 'inspector-review') {
+    } else if (workspace === 'inspector-review' || workspace === 'evidence-explorer' || workspace === 'reports') {
       setFocusedInspectionId(null);
     }
     setActiveWorkspace(workspace);
@@ -402,6 +402,9 @@ export default function App() {
 
           {activeWorkspace === 'evidence-explorer' && (
             <EvidenceExplorerWorkspace
+              key={focusedInspectionId ?? 'default'}
+              selectedInspectionId={focusedInspectionId}
+              evidenceIssues={dashboard?.evidenceActivity.issues ?? []}
               inspections={inspections}
               onOpenDifference={(id) => navigateTo('difference-explorer', { inspectionId: id })}
               onOpenReview={(id) => navigateTo('inspector-review', { inspectionId: id })}
@@ -428,6 +431,7 @@ export default function App() {
 
           {activeWorkspace === 'reports' && (
             <ReportsWorkspace
+              key={focusedInspectionId ?? 'default'}
               inspections={inspections}
               reports={reports}
               selectedInspectionId={focusedInspectionId}
