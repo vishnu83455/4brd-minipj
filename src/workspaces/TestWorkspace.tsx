@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
+import { LocalCameraDeviceSelector, useLocalCamera } from '../components/LocalCameraControls';
 import { LOCAL_BLADE_ASSETS } from '../constants/assets';
 import { generateSyntheticBladeSample, runFullVisualComparison } from '../utils/imagePipeline';
 import { generateBladePointCloudComparison, type DefectProfileType } from '../utils/geometryAnalysis';
@@ -14,50 +15,15 @@ function PhysicalBladeTest() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [threshold, setThreshold] = useState(34);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const generation = useRef(0);
-  const [cameraActive, setCameraActive] = useState(false);
-  const [cameraStarting, setCameraStarting] = useState(false);
-  const stopCamera = useCallback(() => {
-    generation.current++;
-    streamRef.current?.getTracks().forEach(track => track.stop());
-    streamRef.current = null;
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setCameraActive(false);
-    setCameraStarting(false);
-  }, []);
-  useEffect(() => () => {
-    generation.current++;
-    streamRef.current?.getTracks().forEach(track => track.stop());
-  }, []);
-  const startCamera = async () => {
-    setError('');
-    setCameraStarting(true);
-    const token = ++generation.current;
-    try {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera unavailable. Use localhost or upload an image.');
-      const stream = await navigator.mediaDevices.getUserMedia({video: {width: {ideal: 1280}, height: {ideal: 960}}, audio: false});
-      if (token !== generation.current || !videoRef.current) {
-        stream.getTracks().forEach(track => track.stop());
-        return;
-      }
-      streamRef.current = stream;
-      videoRef.current.srcObject = stream;
-      await videoRef.current.play();
-      if (token === generation.current) setCameraActive(true);
-    } catch (e) {
-      if (token === generation.current) {
-        stopCamera();
-        setError(e instanceof Error ? e.message : 'Camera access failed. Use image upload.');
-      }
-    } finally {
-      if (token === generation.current) setCameraStarting(false);
-    }
-  };
+  const supported = ['Fan blade', 'Compressor blade', 'Turbine blade'].includes(component);
+  const camera = useLocalCamera(supported);
+  const cameraActive = camera.status === 'active';
+  const cameraStarting = camera.status === 'starting';
+  const stopCamera = camera.stop;
+  const startCamera = () => { setError(''); void camera.start(); };
   const captureFrame = (target: 'reference' | 'capture') => {
-    const video = videoRef.current;
-    if (!video || !video.videoWidth || video.readyState < 2) {
+    const video = camera.videoRef.current;
+    if (!cameraActive || !video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
       setError('Camera is not ready. Try again.');
       return;
     }
@@ -72,7 +38,6 @@ function PhysicalBladeTest() {
     setResult(null);
     setError('');
   };
-  const supported = ['Fan blade', 'Compressor blade', 'Turbine blade'].includes(component);
   const load = async (file: File | undefined, target: 'reference' | 'capture') => {
     if (!file) return;
     setResult(null);
@@ -120,12 +85,13 @@ function PhysicalBladeTest() {
       {!supported ? <p className="text-amber-300 text-xs">Inspection for this component is not implemented.</p> : <>
         <div className="space-y-2 border border-[#223047] p-3">
           <p className="text-xs">Live camera — keep the camera and component fixture stationary between captures.</p>
-          <video ref={videoRef} muted playsInline className={cameraActive || cameraStarting ? 'w-full max-w-lg bg-black' : 'hidden'} />
+          <LocalCameraDeviceSelector camera={camera} disabled={busy} />
+          <video ref={camera.videoRef} muted playsInline className={cameraActive || cameraStarting ? 'w-full max-w-lg bg-black' : 'hidden'} />
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy || cameraStarting || cameraActive} onClick={startCamera} className="bg-sky-600 px-3 py-2 text-xs disabled:opacity-50">{cameraStarting ? 'Starting camera...' : 'Start webcam'}</button>
             <button type="button" disabled={!cameraActive || busy} onClick={() => captureFrame('reference')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture reference</button>
             <button type="button" disabled={!cameraActive || busy} onClick={() => captureFrame('capture')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture inspection</button>
-            <button type="button" disabled={!cameraActive && !cameraStarting} onClick={stopCamera} className="border border-[#223047] px-3 py-2 text-xs disabled:opacity-50">Stop webcam</button>
+            <button type="button" disabled={!cameraActive && !cameraStarting} onClick={stopCamera} className="border border-[#223047] px-3 py-2 text-xs disabled:opacity-50">{cameraStarting ? 'Cancel startup' : 'Stop webcam'}</button>
           </div>
         </div>
         <div className="grid gap-4 md:grid-cols-2">
