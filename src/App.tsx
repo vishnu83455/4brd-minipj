@@ -72,6 +72,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
 
   // Cross-workspace navigation context
+  const [explorerComponentId, setExplorerComponentId] = useState<number | null>(null);
   const [studioComponentId, setStudioComponentId] = useState<number | null>(null);
   const [studioBladeIndex, setStudioBladeIndex] = useState<number | null>(null);
   const [focusedInspectionId, setFocusedInspectionId] = useState<number | null>(null);
@@ -203,7 +204,9 @@ export default function App() {
     workspace: WorkspaceId,
     context?: { inspectionId?: number; componentId?: number; bladeIndex?: number }
   ) => {
-    if (context?.componentId !== undefined) {
+    if (workspace === 'engine-explorer') {
+      setExplorerComponentId(context?.componentId ?? null);
+    } else if (context?.componentId !== undefined) {
       setStudioComponentId(context.componentId);
     }
     if (context?.bladeIndex !== undefined) {
@@ -339,6 +342,9 @@ export default function App() {
 
           {activeWorkspace === 'engine-explorer' && (
             <EngineExplorerWorkspace
+              key={explorerComponentId ?? 'default'}
+              preselectedComponentId={explorerComponentId}
+              onMaintenanceChanged={loadWorkstationData}
               authToken={authToken}
               canManageMaintenance={authUser?.role === 'admin' || authUser?.role === 'inspector'}
               inspections={inspections}
