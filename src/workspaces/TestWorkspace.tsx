@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
+import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
 import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
@@ -137,7 +138,7 @@ function PhysicalBladeTest() {
           <p className="text-xs">Image quality: {result.quality.overallStatus} · SSIM: {(result.diff.ssimScore*100).toFixed(2)}% · Localized regions: {result.diff.regionDetection?.totalRegions ?? result.diff.indications.length} · Changed pixels: {result.diff.changedPixelPercent}%</p>
           <p className="text-xs text-amber-300">{result.diff.indications.length ? 'Visual differences require review.' : 'No regions exceeded the selected threshold; this does not establish absence of damage.'}</p>
           {(result.referenceQuality.overallStatus === 'warning' || result.quality.overallStatus === 'warning') && <p className="text-xs text-amber-300">Comparison shown for experimental evaluation only; inspect the quality warning before interpreting differences.</p>}
-          <img src={result.heatmapDataUrl} alt="Difference heatmap in reference coordinates" className="w-full max-w-lg border border-[#223047]"/>
+          {result.diff.heatmap && <DifferenceHeatmapViewer key={session.primary?.id + ':' + threshold} diff={result.diff} heatmapUrl={result.heatmapDataUrl} referenceUrl={reference} captureUrl={capture} />}
         </div>}
       </>}
     </section>
@@ -355,18 +356,9 @@ export function TestWorkspace() {
 
           <div className="flex flex-col">
             <div className="mb-1.5 font-mono text-[11px] text-slate-300">
-              CALIBRATED PIXEL-DELTA HEATMAP OUTPUT
+              PIXEL-DELTA HEATMAP OUTPUT
             </div>
-            <div className="relative flex-1 overflow-hidden border border-[#223047] bg-[#080d16]">
-              {heatmapUrl && (
-                <img
-                  src={heatmapUrl}
-                  alt="Calibrated pixel delta heatmap"
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-contain"
-                />
-              )}
-            </div>
+            {heatmapUrl && diff?.heatmap && <DifferenceHeatmapViewer key={benchKey} diff={diff} heatmapUrl={heatmapUrl} referenceUrl={LOCAL_BLADE_ASSETS.hptReference} captureUrl={testImageUrl} />}
           </div>
         </section>
       </div>

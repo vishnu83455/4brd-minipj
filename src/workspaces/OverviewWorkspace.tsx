@@ -251,7 +251,7 @@ const EVIDENCE_STATUS_LABELS: Record<EvidenceFileStatus, string> = {
   invalid: 'Invalid reference', not_served: 'Source only — not in served build', unknown: 'Unable to verify',
 };
 const EVIDENCE_FIELDS: Record<EvidenceIssue['field'], string> = {
-  captured_image: 'Captured image', inspection_reference: 'Inspection reference', component_reference: 'Component baseline', additional_photo: 'Additional photo',
+  captured_image: 'Captured image', inspection_reference: 'Inspection reference', component_reference: 'Component baseline', additional_photo: 'Additional photo', difference_heatmap: 'Difference heatmap',
 };
 
 function EvidenceActivityMonitor({ evidence, onNavigate }: {

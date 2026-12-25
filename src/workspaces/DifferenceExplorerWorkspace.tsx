@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Box, Columns2, Flame, Layers, ScanEye } from 'lucide-react';
+import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
 import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
@@ -34,10 +35,11 @@ export function DifferenceExplorerWorkspace({
 
   const [viewMode, setViewMode] = useState<DiffViewMode>('overlay');
   const [splitPercent, setSplitPercent] = useState<number>(50);
+  const [heatmapSelection, setHeatmapSelection] = useState<{ id: number; mode: 'recorded' | 'live' } | null>(null);
   const [thresholdSelection, setThresholdSelection] = useState<{ id: number; value: number } | null>(null);
   const liveThreshold = thresholdSelection && thresholdSelection.id === activeInspection?.id ? thresholdSelection.value : activeInspection?.diffAnalysis.thresholdUsed ?? 48;
   type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
-  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, activeInspection.diffAnalysis.pixelDifference?.profile, activeInspection.diffAnalysis.regionDetection?.profile, activeInspection.diffAnalysis.boxProfile, liveThreshold]) : '';
+  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, activeInspection.diffAnalysis.pixelDifference?.profile, activeInspection.diffAnalysis.regionDetection?.profile, activeInspection.diffAnalysis.boxProfile, activeInspection.diffAnalysis.heatmap?.profile, liveThreshold]) : '';
   const [live, setLive] = useState<{ key: string; result: Comparison | null; error: string | null; pending: boolean } | null>(null);
   const current = live?.key === key ? live : null;
   const computing = !!activeInspection && (!current || current.pending);
@@ -57,7 +59,8 @@ export function DifferenceExplorerWorkspace({
       activeInspection.diffAnalysis.alignment?.profile ?? 'legacy-translation',
       activeInspection.diffAnalysis.pixelDifference?.profile ?? 'legacy-delta',
       activeInspection.diffAnalysis.regionDetection?.profile ?? 'legacy-regions',
-      activeInspection.diffAnalysis.boxProfile ?? 'legacy-boxes'
+      activeInspection.diffAnalysis.boxProfile ?? 'legacy-boxes',
+      activeInspection.diffAnalysis.heatmap?.profile ?? 'legacy-heatmap'
     )
       .then((result) => {
         if (!cancelled) setLive({ key, result, error: null, pending: false });
@@ -76,7 +79,9 @@ export function DifferenceExplorerWorkspace({
     );
   }
 
-  const displayedDiff = liveDiff ?? activeInspection.diffAnalysis;
+  const archivedHeatmap = activeInspection.photoSet?.heatmap;
+  const showArchivedHeatmap = viewMode === 'heatmap' && !!archivedHeatmap && (heatmapSelection?.id !== activeInspection.id || heatmapSelection?.mode === 'recorded');
+  const displayedDiff = showArchivedHeatmap ? activeInspection.diffAnalysis : liveDiff ?? activeInspection.diffAnalysis;
   const geom = activeInspection.geometryDeviation;
 
   return (
@@ -159,11 +164,11 @@ export function DifferenceExplorerWorkspace({
               max={76}
               step={2}
               value={liveThreshold}
-              onChange={(e) => setThresholdSelection({ id: activeInspection.id, value: Number(e.target.value) })}
+              onChange={(e) => { setThresholdSelection({ id: activeInspection.id, value: Number(e.target.value) }); setHeatmapSelection({ id: activeInspection.id, mode: 'live' }); }}
               className="w-28 accent-sky-500"
             />
             <span className="w-12 font-mono text-sky-300">{liveThreshold}/255</span>
-            <button type="button" className="text-sky-300 underline" onClick={() => setThresholdSelection(null)}>Recorded threshold</button>
+            <button type="button" className="text-sky-300 underline" onClick={() => { setThresholdSelection(null); setHeatmapSelection({ id: activeInspection.id, mode: 'recorded' }); }}>Recorded threshold</button>
           </div>
         )}
       </div>
@@ -279,26 +284,14 @@ export function DifferenceExplorerWorkspace({
             </div>
           ) : viewMode === 'heatmap' ? (
             <div className="space-y-2">
-              <div className="relative aspect-[4/3] w-full overflow-hidden border border-[#223047] bg-[#080d16]">
-                {heatmapUrl ? (
-                  <img
-                    src={heatmapUrl}
-                    alt="Pixel difference heatmap"
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-contain"
-                  />
-                ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-slate-400">
-                    {current?.error ? 'Live heatmap unavailable.' : 'Computing difference heatmap...'}
-                  </div>
-                )}
-              </div>
-              <div className="flex items-center justify-between font-mono text-[11px] text-slate-400">
-                <span>LOW DELTA</span>
-                <span className="text-sky-400">MODERATE SHIFT</span>
-                <span className="text-amber-400">HIGH DEVIATION</span>
-                <span className="text-rose-400">HIGH DELTA</span>
-              </div>
+              {archivedHeatmap && <div className="flex flex-wrap gap-1.5 text-xs">
+                <button type="button" aria-pressed={showArchivedHeatmap} onClick={() => {setHeatmapSelection({id:activeInspection.id,mode:'recorded'});setThresholdSelection(null);}} className={`border px-2.5 py-1.5 ${showArchivedHeatmap?'border-sky-500 text-sky-200':'border-[#354663] text-slate-300'}`}>Recorded heatmap</button>
+                <button type="button" aria-pressed={!showArchivedHeatmap} onClick={() => setHeatmapSelection({id:activeInspection.id,mode:'live'})} className={`border px-2.5 py-1.5 ${!showArchivedHeatmap?'border-sky-500 text-sky-200':'border-[#354663] text-slate-300'}`}>Live recomputation</button>
+              </div>}
+              {showArchivedHeatmap && archivedHeatmap ? <DifferenceHeatmapViewer key={activeInspection.id+':recorded'} diff={activeInspection.diffAnalysis} heatmapUrl={archivedHeatmap.imageUrl} referenceUrl={activeInspection.referenceImageUrl} captureUrl={activeInspection.capturedImageUrl} archived={archivedHeatmap} /> :
+                liveDiff?.heatmap && heatmapUrl ? <DifferenceHeatmapViewer key={activeInspection.id+':live:'+liveThreshold} diff={liveDiff} heatmapUrl={heatmapUrl} referenceUrl={activeInspection.referenceImageUrl} captureUrl={activeInspection.capturedImageUrl} /> :
+                heatmapUrl ? <div className="space-y-2"><img src={heatmapUrl} alt="Legacy difference heatmap" className="block h-auto w-full border border-[#223047]" /><p className="text-xs text-slate-400">Legacy heatmap · historical colour scale; not directly comparable to the fixed 0–255 palette.</p></div> :
+                <p className="p-4 text-xs text-slate-400">{current?.error?'Live heatmap unavailable.':'Computing difference heatmap…'}</p>}
             </div>
           ) : (
             <div className="space-y-2">
@@ -348,7 +341,7 @@ export function DifferenceExplorerWorkspace({
           {current?.error && <p role="alert" className="text-xs text-amber-300">Live comparison unavailable: {current.error} Showing archived metrics.</p>}
           <PixelDifferenceDetails diff={displayedDiff} />
           <RegionDetectionDetails diff={displayedDiff} />
-          <p className="text-xs text-slate-400">{liveDiff ? 'Live experimental recomputation' : 'Archived comparison metrics'} · {displayedDiff.preprocessing?.profile ?? 'Legacy preprocessing'}</p>
+          <p className="text-xs text-slate-400">{!showArchivedHeatmap && liveDiff ? 'Live experimental recomputation' : 'Archived comparison metrics'} · {displayedDiff.preprocessing?.profile ?? 'Legacy preprocessing'}</p>
           <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-xs">
             <div className="flex justify-between px-3 py-2">
               <span className="text-slate-400">Structural Similarity (SSIM)</span>
@@ -375,7 +368,7 @@ export function DifferenceExplorerWorkspace({
           <div className="flex-1 space-y-2">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
               <span>Detected Indications ({displayedDiff.regionDetection?.totalRegions ?? displayedDiff.indications.length})</span>
-              {computing && <span className="font-mono text-[10px] text-sky-400">Recomputing...</span>}
+              {computing && !showArchivedHeatmap && <span className="font-mono text-[10px] text-sky-400">Recomputing...</span>}
             </div>
 
             {displayedDiff.indications.length === 0 ? (

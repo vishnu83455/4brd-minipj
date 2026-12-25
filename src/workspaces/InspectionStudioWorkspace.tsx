@@ -11,6 +11,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
+import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
 import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
@@ -146,7 +147,7 @@ export function InspectionStudioWorkspace({
   const sessionSignature = JSON.stringify(session.photos.map((photo) => [photo.id, photo.revision, photo.angle, photo.quality]));
   const qualityWarned = qualityMetrics?.overallStatus === 'warning' || referenceQuality?.overallStatus === 'warning' || otherPhotos.some((photo) => photo.quality?.overallStatus === 'warning');
   const warningReason = result && warningAcknowledgement?.result === result && warningAcknowledgement.signature === sessionSignature ? warningAcknowledgement.reason : '';
-  const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && !!result.diff.pixelDifference && !!result.diff.regionDetection && result.diff.boxProfile === 'mapped-boxes-v1' && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
+  const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && !!result.diff.pixelDifference && !!result.diff.regionDetection && result.diff.boxProfile === 'mapped-boxes-v1' && !!result.diff.heatmap && !!result.heatmapDataUrl && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
   const diffAnalysis = result && !qualityFailed ? result.diff : null;
   const analyzing = Boolean(referenceImageUrl && capturedImageSrc && (!currentAnalysis || currentAnalysis.pending));
   const analysisError = currentAnalysis?.error ?? null;
@@ -264,7 +265,7 @@ export function InspectionStudioWorkspace({
             ? 'leading_edge_nick'
             : defectProfile
           : 'nominal';
-      const key = JSON.stringify([sessionScope, sessionSignature, session.events, primary.id, referenceImageUrl, inspectionType, shift, lightingCondition, magnification, cameraStationId, workOrderRef, technicianNotes, warningReason, qualityMetrics, referenceQuality, diffAnalysis]);
+      const key = JSON.stringify([sessionScope, sessionSignature, session.events, primary.id, referenceImageUrl, inspectionType, shift, lightingCondition, magnification, cameraStationId, workOrderRef, technicianNotes, warningReason, qualityMetrics, referenceQuality, diffAnalysis, result?.heatmapDataUrl]);
       if (archiveAttempt.current?.key !== key) {
         archiveAttempt.current = { key, submissionId: crypto.randomUUID(), geometry: generateBladePointCloudComparison(inferredProfile, 0.15).summary };
       }
@@ -282,6 +283,7 @@ export function InspectionStudioWorkspace({
           referenceImageUrl,
           submissionId: attempt.submissionId,
           primaryPhotoId: primary.id,
+          heatmapDataUrl: result!.heatmapDataUrl,
           captureHistory: session.events,
           photoSet: session.photos.map((photo) => ({
             id: photo.id, angle: photo.angle, source: photo.source, capturedAt: photo.capturedAt,
@@ -807,6 +809,7 @@ export function InspectionStudioWorkspace({
               {diffAnalysis?.preprocessing && result && <PreprocessingDetails diff={diffAnalysis} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes={showOverlayBoxes && !diffAnalysis.boxProfile} />}
               {diffAnalysis && <PixelDifferenceDetails diff={diffAnalysis} />}
               {diffAnalysis && <RegionDetectionDetails diff={diffAnalysis} />}
+              {diffAnalysis?.heatmap && result && <details className="space-y-2 text-xs"><summary className="cursor-pointer text-sky-300">View difference heatmap</summary><DifferenceHeatmapViewer key={primaryKey + ':' + differenceThreshold + ':' + (savedRecord?.id ?? 'live')} diff={savedRecord?.photoSet?.heatmap ? savedRecord.diffAnalysis : diffAnalysis} heatmapUrl={savedRecord?.photoSet?.heatmap?.imageUrl ?? result.heatmapDataUrl} referenceUrl={savedRecord?.photoSet?.heatmap ? savedRecord.referenceImageUrl : referenceImageUrl} captureUrl={savedRecord?.photoSet?.heatmap ? savedRecord.capturedImageUrl : capturedImageSrc} archived={savedRecord?.photoSet?.heatmap} /></details>}
               {diffAnalysis && (
                 <div className="border border-[#223047] bg-[#0b1220] p-3">
                   <div className="flex items-center justify-between">

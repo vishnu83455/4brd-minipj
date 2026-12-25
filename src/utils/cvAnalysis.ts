@@ -8,6 +8,7 @@ import type {
 import type { RegisteredCapture } from './imageRegistration';
 import { calculateDirectPixelDeltas, estimateGlobalIllumination } from './pixelDifference';
 import { detectRegions } from './regionDetection';
+import { createDirectHeatmap } from './differenceHeatmap';
 
 export type QualityThresholds = ImageQualityLimits;
 
@@ -354,7 +355,8 @@ export function compareImageBuffers(
   pixelProfile: 'direct-pixel-v1' | 'legacy-delta' = 'legacy-delta',
   preprocessing?: ImagePreprocessingSummary,
   regionProfile: 'silhouette-regions-v1' | 'legacy-regions' = 'legacy-regions',
-  boxProfile: 'mapped-boxes-v1' | 'legacy-boxes' = 'legacy-boxes'
+  boxProfile: 'mapped-boxes-v1' | 'legacy-boxes' = 'legacy-boxes',
+  heatmapProfile: 'direct-heatmap-v1' | 'legacy-heatmap' = 'legacy-heatmap'
 ): {
   analysis: DifferenceAnalysisResult;
   heatmapRgba: Uint8ClampedArray;
@@ -529,6 +531,7 @@ export function compareImageBuffers(
     }
   }
 
+  const directHeatmap = directResult && usable && heatmapProfile === 'direct-heatmap-v1' ? createDirectHeatmap(rawDeltaMap, usable, width, height) : undefined;
   const regionResult = regionProfile === 'silhouette-regions-v1' && registration && preprocessing && directResult && illumination && usable ? detectRegions({ reference: refRgba, capture: capRgba, usable, preprocessing, alignment: registration.summary, rawDelta: rawDeltaMap, smoothedMask: mask, minRegionPixels, mmPerPixel, illuminationStatus: illumination.status, appliedOffset: illumination.appliedOffset, mapBoxes: boxProfile === 'mapped-boxes-v1' }) : undefined;
 
   // Step 4: Legacy connected-component extraction (new profile uses the silhouette-aware detector above)
@@ -659,6 +662,7 @@ export function compareImageBuffers(
   const denominator = registration ? usableCount : total;
   const analysis: DifferenceAnalysisResult = {
     ...(registration ? { alignment: registration.summary } : {}),
+    ...(directHeatmap ? { heatmap: directHeatmap.summary } : {}),
     ...(regionResult ? { regionDetection: regionResult.summary, ...(boxProfile === 'mapped-boxes-v1' ? { boxProfile: 'mapped-boxes-v1' as const } : {}) } : {}),
     ...(directResult && illumination ? { pixelDifference: { profile: 'direct-pixel-v1' as const, ...directResult.metrics, regionCandidatePixelCount: changedPixels, minRegionPixels, rawSsim: Number(computeBlockSSIM(refGray, rawCapGray, width, height, usable).toFixed(4)), illumination } } : {}),
     ssimScore: Number(ssimScore.toFixed(4)),
@@ -672,5 +676,5 @@ export function compareImageBuffers(
     analyzedHeight: height,
   };
 
-  return { analysis, heatmapRgba };
+  return { analysis, heatmapRgba: directHeatmap?.rgba ?? heatmapRgba };
 }

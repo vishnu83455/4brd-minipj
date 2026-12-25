@@ -210,7 +210,21 @@ export interface PixelDifferenceSummary {
   };
 }
 
+export interface DifferenceHeatmapSummary {
+  profile: 'direct-heatmap-v1';
+  palette: 'delta-spectrum-v1';
+  metric: 'direct-composite';
+  coordinateFrame: 'reference-processing';
+  width: number;
+  height: number;
+  validPixelCount: number;
+  maskedPixelCount: number;
+  /** Four bins: [0,64), [64,128), [128,192), [192,255]. */
+  bins: [number, number, number, number];
+}
+
 export interface DifferenceAnalysisResult {
+  heatmap?: DifferenceHeatmapSummary;
   boxProfile?: 'mapped-boxes-v1';
   regionDetection?: RegionDetectionSummary;
   pixelDifference?: PixelDifferenceSummary;
@@ -266,7 +280,18 @@ export interface ArchivedInspectionPhoto {
   captureMetadata: Record<string, unknown>;
 }
 
+export interface ArchivedDifferenceHeatmap {
+  imageUrl: string;
+  sha256: string;
+  byteLength: number;
+  primaryPhotoId: string;
+  width: number;
+  height: number;
+  profile: DifferenceHeatmapSummary['profile'];
+  archivedAt: string;
+}
 export interface InspectionPhotoSet {
+  heatmap?: ArchivedDifferenceHeatmap;
   primaryPhotoId: string;
   photos: ArchivedInspectionPhoto[];
   history: Array<{ id: string; time: string; text: string }>;
@@ -440,7 +465,7 @@ export interface EvidenceIssue {
   recordCode: string;
   engineSerial: string;
   componentCode: string;
-  field: 'captured_image' | 'inspection_reference' | 'component_reference' | 'additional_photo';
+  field: 'captured_image' | 'inspection_reference' | 'component_reference' | 'additional_photo' | 'difference_heatmap';
   photoId?: string;
   angle?: string;
   status: Exclude<EvidenceFileStatus, 'present'>;

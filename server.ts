@@ -6,6 +6,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { LOCAL_BLADE_ASSETS } from './src/constants/assets';
 import { inspectImageBytes, MAX_IMAGE_BYTES } from './src/utils/imageValidation';
+import { isConsistentHeatmap } from './src/utils/differenceHeatmap';
 import { isConsistentMappedBoxes } from './src/utils/defectBoxes';
 import { isConsistentRegionDetection } from './src/utils/regionDetection';
 import { isConsistentPixelDifference } from './src/utils/pixelDifference';
@@ -578,6 +579,7 @@ function getEvidenceActivityDashboard(inspections: InspectionRecord[], role: Use
     };
     addReference(inspection.capturedImageUrl, { ...context, field: 'captured_image' });
     addReference(inspection.referenceImageUrl, { ...context, field: 'inspection_reference' });
+    if (inspection.photoSet?.heatmap) addReference(inspection.photoSet.heatmap.imageUrl, { ...context, field: 'difference_heatmap' });
     for (const photo of inspection.photoSet?.photos ?? []) {
       if (photo.id !== inspection.photoSet?.primaryPhotoId) {
         addReference(photo.imageUrl, { ...context, field: 'additional_photo', photoId: photo.id, angle: photo.angle });
@@ -1410,6 +1412,10 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     res.status(400).json({ error: 'Current consistent defect-box geometry is required. Recompute the inspection before archiving.' }); return;
   }
 
+  if (!isConsistentHeatmap(diffAnalysis)) {
+    res.status(400).json({ error: 'Current consistent difference heatmap metadata is required. Recompute the inspection before archiving.' }); return;
+  }
+
   // Verify consistency of the submitted quality profile and gate. The optical
   // measurements themselves are browser-derived; this is not server pixel analysis.
   const referenceQuality = metadata.referenceQuality;
@@ -1426,8 +1432,11 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   }
   let hasWarning = qualityMetrics.overallStatus === 'warning' || referenceQuality.overallStatus === 'warning';
   let reference: ReturnType<typeof archiveImage>;
+  let heatmap: ReturnType<typeof archiveImage>;
   const prepared: Array<{ info: Omit<ArchivedInspectionPhoto, 'imageUrl'>; image: ReturnType<typeof archiveImage> }> = [];
   try {
+    heatmap = archiveImage(req.body?.heatmapDataUrl, false);
+    if (heatmap.header.mimeType !== 'image/png' || heatmap.buffer.length > 2 * 1024 * 1024 || heatmap.header.width !== diffAnalysis.analyzedWidth || heatmap.header.height !== diffAnalysis.analyzedHeight) throw new Error('Derived heatmap must be a PNG matching the comparison dimensions and within 2 MiB.');
     reference = archiveImage(referenceImageUrl, true);
     if (!matchingDimensions(referenceQuality, reference)) throw new Error('Reference dimensions do not match assessed quality.');
     if (!Array.isArray(history) || history.length > 50 || history.some((e: any) => !e || typeof e.id !== 'string' || !ARCHIVE_UUID.test(e.id) || typeof e.time !== 'string' || !Number.isFinite(Date.parse(e.time)) || typeof e.text !== 'string' || e.text.length > 500)) throw new Error('Invalid capture history.');
@@ -1489,7 +1498,8 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     referenceImageUrl = snapshotPhoto(reference!, written);
     const photos = prepared.map(({ info, image }) => ({ ...info, imageUrl: snapshotPhoto(image, written) }));
     capturedImageUrl = photos.find((photo) => photo.id === primaryPhotoId)!.imageUrl;
-    const manifest: InspectionPhotoSet = { primaryPhotoId, photos, history: history.map((e: any) => ({ id: e.id, time: e.time, text: e.text })), referenceSourceUrl, referenceSha256: reference!.sha256, referenceBytes: reference!.buffer.length, archivedAt: now };
+    const heatmapEvidence = { imageUrl: snapshotPhoto(heatmap!, written), sha256: heatmap!.sha256, byteLength: heatmap!.buffer.length, primaryPhotoId, width: heatmap!.header.width, height: heatmap!.header.height, profile: 'direct-heatmap-v1' as const, archivedAt: now };
+    const manifest: InspectionPhotoSet = { primaryPhotoId, photos, heatmap: heatmapEvidence, history: history.map((e: any) => ({ id: e.id, time: e.time, text: e.text })), referenceSourceUrl, referenceSha256: reference!.sha256, referenceBytes: reference!.buffer.length, archivedAt: now };
     id = db.transaction(() => {
   const result = db
     .prepare(
