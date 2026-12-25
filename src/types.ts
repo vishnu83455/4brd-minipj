@@ -121,7 +121,20 @@ export interface DetectedIndication {
   morphology: string;
 }
 
+export interface ImagePreprocessingSummary {
+  profile: 'optical-preprocess-v1';
+  width: number;
+  height: number;
+  referenceOriginal: { width: number; height: number };
+  captureOriginal: { width: number; height: number };
+  referenceContent: { x: number; y: number; width: number; height: number };
+  captureContent: { x: number; y: number; width: number; height: number };
+  aspectMismatchPercent: number;
+  noiseReduction: 'edge-preserving-luma';
+}
+
 export interface DifferenceAnalysisResult {
+  preprocessing?: ImagePreprocessingSummary;
   ssimScore: number;
   meanAbsDiff: number;
   maxAbsDiff: number;

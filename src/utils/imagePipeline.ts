@@ -6,6 +6,7 @@ import {
   DEFAULT_QUALITY_THRESHOLDS,
 } from './cvAnalysis';
 import type { DifferenceAnalysisResult, ImageQualityMetrics } from '../types';
+import { prepareComparisonPair } from './imagePreprocessing';
 
 export interface LoadedImageBuffer {
   rgba: Uint8ClampedArray;
@@ -81,19 +82,23 @@ export async function runFullVisualComparison(
   referenceSrc: string,
   capturedSrc: string,
   diffOptions?: DiffOptions,
-  qualityThresholds: QualityThresholds = DEFAULT_QUALITY_THRESHOLDS
+  qualityThresholds: QualityThresholds = DEFAULT_QUALITY_THRESHOLDS,
+  profile: 'optical-preprocess-v1' | 'legacy-stretch' = 'optical-preprocess-v1'
 ): Promise<{
   quality: ImageQualityMetrics;
   referenceQuality: ImageQualityMetrics;
   diff: DifferenceAnalysisResult;
   heatmapDataUrl: string;
+  preparedReferenceUrl?: string;
+  preparedCaptureUrl?: string;
 }> {
   const [reference, captured] = await Promise.all([loadLocalImage(referenceSrc), loadLocalImage(capturedSrc)]);
   const referenceQuality = qualityOfImage(reference, qualityThresholds);
   const quality = qualityOfImage(captured, qualityThresholds);
-  // Comparison retains the existing coordinates; alignment is developed separately.
-  const refBuf = imageToBuffer(reference, 320, 240);
-  const capBuf = imageToBuffer(captured, 320, 240);
+  // Optical screening above always measures the original images, not enhanced previews.
+  const prepared = profile === 'optical-preprocess-v1' ? prepareComparisonPair(reference, captured) : null;
+  const refBuf = prepared?.reference ?? imageToBuffer(reference, 320, 240);
+  const capBuf = prepared?.capture ?? imageToBuffer(captured, 320, 240);
 
   const { analysis, heatmapRgba } = compareImageBuffers(
     refBuf.rgba,
@@ -108,8 +113,10 @@ export async function runFullVisualComparison(
   return {
     quality,
     referenceQuality,
-    diff: analysis,
+    diff: prepared ? { ...analysis, preprocessing: prepared.summary } : analysis,
     heatmapDataUrl,
+    preparedReferenceUrl: prepared ? rgbaBufferToDataUrl(refBuf.rgba, refBuf.width, refBuf.height) : undefined,
+    preparedCaptureUrl: prepared ? rgbaBufferToDataUrl(capBuf.rgba, capBuf.width, capBuf.height) : undefined,
   };
 }
 
@@ -121,21 +128,18 @@ export async function generateSyntheticBladeSample(
   referenceSrc: string,
   defectType: 'none' | 'nick' | 'oxidation' | 'crack'
 ): Promise<string> {
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.crossOrigin = 'anonymous';
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('Failed to load reference image for synthetic test.'));
-    el.src = referenceSrc;
-  });
+  const img = await loadLocalImage(referenceSrc);
 
   const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 480;
+  const fit = Math.min(1, 640 / Math.max(img.naturalWidth, img.naturalHeight));
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * fit));
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * fit));
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('2D context unavailable.');
 
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  // Keep synthetic mark locations normalized to the original demonstration fixture.
+  ctx.scale(canvas.width / 640, canvas.height / 480);
 
   if (defectType === 'nick') {
     ctx.save();

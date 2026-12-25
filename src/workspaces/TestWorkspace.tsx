@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
+import { PreprocessingDetails } from '../components/PreprocessingDetails';
 import { ImageQualityCard } from '../components/ImageQualityCard';
 import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera, type CameraFrame } from '../components/LocalCameraControls';
 import { LocalImageUpload, type UploadedImageInfo, type ValidatedLocalImage } from '../components/LocalImageUpload';
@@ -67,7 +68,7 @@ function PhysicalBladeTest() {
         return;
       }
       setResult(next);
-    } catch { setError('Comparison failed. Check both images and retry.'); }
+    } catch (error) { setError(error instanceof Error ? error.message : 'Comparison failed. Check both images and retry.'); }
     finally { setBusy(false); }
   };
   return (
@@ -110,7 +111,7 @@ function PhysicalBladeTest() {
               {frame && <p className="font-mono text-[11px] text-slate-400">{frame.width} × {frame.height} px · {(frame.encodedBytes / 1024).toFixed(1)} KiB JPEG · {frame.deviceLabel} · {new Date(frame.capturedAt).toLocaleTimeString()}</p>}
               {src && <div className="relative border border-[#223047]">
                 <img src={src} alt={target} className="block h-auto w-full" />
-                {target === 'capture' && result?.diff.indications.map(ind => <div key={ind.id} className="absolute pointer-events-none border-2 border-amber-400" style={{left: ind.bbox.x*100+'%',top:ind.bbox.y*100+'%',width:ind.bbox.width*100+'%',height:ind.bbox.height*100+'%'}}><span className="bg-[#080d16] text-[10px]">{ind.id}</span></div>)}
+                {target === 'capture' && !result?.diff.preprocessing && result?.diff.indications.map(ind => <div key={ind.id} className="absolute pointer-events-none border-2 border-amber-400" style={{left: ind.bbox.x*100+'%',top:ind.bbox.y*100+'%',width:ind.bbox.width*100+'%',height:ind.bbox.height*100+'%'}}><span className="bg-[#080d16] text-[10px]">{ind.id}</span></div>)}
               </div>}
             </div>;
           })}
@@ -126,6 +127,7 @@ function PhysicalBladeTest() {
         {error && <p role="alert" className="text-xs text-amber-300">{error}</p>}
         {qualityPair && <div className="grid gap-3 md:grid-cols-2"><ImageQualityCard title="Reference image quality" quality={qualityPair.reference} /><ImageQualityCard title="Inspection image quality" quality={qualityPair.capture} /></div>}
         {result && <div className="space-y-2">
+          <PreprocessingDetails diff={result.diff} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} showBoxes />
           <p className="text-xs">Image quality: {result.quality.overallStatus} · SSIM: {(result.diff.ssimScore*100).toFixed(2)}% · Localized regions: {result.diff.indications.length} · Changed pixels: {result.diff.changedPixelPercent}%</p>
           <p className="text-xs text-amber-300">{result.diff.indications.length ? 'Visual differences require review.' : 'No regions exceeded the selected threshold; this does not establish absence of damage.'}</p>
           {(result.referenceQuality.overallStatus === 'warning' || result.quality.overallStatus === 'warning') && <p className="text-xs text-amber-300">Comparison shown for experimental evaluation only; inspect the quality warning before interpreting differences.</p>}
@@ -284,6 +286,7 @@ export function TestWorkspace() {
           </button>
 
           {currentBench?.error && <p role="alert" className="text-xs text-amber-300">{currentBench.error}</p>}
+          {diff && currentBench?.result && <PreprocessingDetails diff={diff} referenceUrl={currentBench.result.preparedReferenceUrl} captureUrl={currentBench.result.preparedCaptureUrl} showBoxes />}
           {diff && quality && (
             <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-[11px]">
               <div className="flex justify-between px-3 py-2">
@@ -311,7 +314,7 @@ export function TestWorkspace() {
         <section className="grid grid-cols-1 gap-4 border border-[#223047] bg-[#0f1724] p-4 md:grid-cols-2 xl:col-span-8">
           <div className="flex flex-col">
             <div className="mb-1.5 font-mono text-[11px] text-slate-300">
-              SYNTHETIC TEST TARGET WITH LOCALIZED BOXES
+              SYNTHETIC TEST TARGET
             </div>
             <div className="relative flex-1 overflow-hidden border border-[#223047] bg-[#080d16]">
               {testImageUrl && (
@@ -322,7 +325,7 @@ export function TestWorkspace() {
                   className="h-full w-full object-contain"
                 />
               )}
-              {diff?.indications.map((ind) => (
+              {!diff?.preprocessing && diff?.indications.map((ind) => (
                 <div
                   key={ind.id}
                   style={{

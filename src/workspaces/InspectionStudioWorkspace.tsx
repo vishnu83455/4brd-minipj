@@ -11,6 +11,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
+import { PreprocessingDetails } from '../components/PreprocessingDetails';
 import { ImageQualityCard } from '../components/ImageQualityCard';
 import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera } from '../components/LocalCameraControls';
 import { LocalImageUpload, type ValidatedLocalImage } from '../components/LocalImageUpload';
@@ -731,7 +732,7 @@ export function InspectionStudioWorkspace({
                   className="h-full w-full object-contain"
                 /> : <div className="flex min-h-32 items-center justify-center p-4 text-xs text-slate-400">No primary image</div>}
                 {/* Detected CV Indication Boxes */}
-                {showOverlayBoxes &&
+                {showOverlayBoxes && !diffAnalysis?.preprocessing &&
                   diffAnalysis?.indications.map((ind) => (
                     <div
                       key={ind.id}
@@ -793,6 +794,7 @@ export function InspectionStudioWorkspace({
                 </label>
               )}
 
+              {diffAnalysis?.preprocessing && result && <PreprocessingDetails diff={diffAnalysis} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} showBoxes={showOverlayBoxes} />}
               {diffAnalysis && (
                 <div className="border border-[#223047] bg-[#0b1220] p-3">
                   <div className="flex items-center justify-between">

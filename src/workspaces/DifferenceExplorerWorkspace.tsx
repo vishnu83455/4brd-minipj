@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Box, Columns2, Flame, Layers, ScanEye } from 'lucide-react';
+import { PreprocessingDetails } from '../components/PreprocessingDetails';
 import { runFullVisualComparison } from '../utils/imagePipeline';
 import { BladePointCloud3D } from '../components/BladePointCloud3D';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
-import type { DifferenceAnalysisResult, InspectionRecord } from '../types';
+import type { InspectionRecord } from '../types';
 
 interface DifferenceExplorerWorkspaceProps {
   inspections: InspectionRecord[];
@@ -31,32 +32,33 @@ export function DifferenceExplorerWorkspace({
   const [viewMode, setViewMode] = useState<DiffViewMode>('overlay');
   const [splitPercent, setSplitPercent] = useState<number>(50);
   const [liveThreshold, setLiveThreshold] = useState<number>(48);
-  const [heatmapUrl, setHeatmapUrl] = useState<string>('');
-  const [liveDiff, setLiveDiff] = useState<DifferenceAnalysisResult | null>(null);
-  const [computing, setComputing] = useState<boolean>(false);
+  type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
+  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, liveThreshold]) : '';
+  const [live, setLive] = useState<{ key: string; result: Comparison | null; error: string | null; pending: boolean } | null>(null);
+  const current = live?.key === key ? live : null;
+  const computing = !!activeInspection && (!current || current.pending);
+  const heatmapUrl = current?.result?.heatmapDataUrl ?? '';
+  const liveDiff = current?.result?.diff ?? null;
 
   useEffect(() => {
     if (!activeInspection) return;
     let cancelled = false;
-    setComputing(true);
+    setLive({ key, result: null, error: null, pending: true });
     runFullVisualComparison(
       activeInspection.referenceImageUrl,
       activeInspection.capturedImageUrl,
-      { diffThreshold: liveThreshold, minRegionPixels: 34 }
+      { diffThreshold: liveThreshold, minRegionPixels: 34 },
+      undefined,
+      activeInspection.diffAnalysis.preprocessing?.profile ?? 'legacy-stretch'
     )
-      .then((res) => {
-        if (!cancelled) {
-          setHeatmapUrl(res.heatmapDataUrl);
-          setLiveDiff(res.diff);
-        }
+      .then((result) => {
+        if (!cancelled) setLive({ key, result, error: null, pending: false });
       })
-      .finally(() => {
-        if (!cancelled) setComputing(false);
+      .catch((error) => {
+        if (!cancelled) setLive({ key, result: null, error: error instanceof Error ? error.message : 'Comparison failed.', pending: false });
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeInspection, liveThreshold]);
+    return () => { cancelled = true; };
+  }, [activeInspection, key, liveThreshold]);
 
   if (!activeInspection) {
     return (
@@ -278,7 +280,7 @@ export function DifferenceExplorerWorkspace({
                   />
                 ) : (
                   <div className="flex h-full items-center justify-center text-xs text-slate-400">
-                    Computing difference heatmap...
+                    {current?.error ? 'Live heatmap unavailable.' : 'Computing difference heatmap...'}
                   </div>
                 )}
               </div>
@@ -290,10 +292,11 @@ export function DifferenceExplorerWorkspace({
               </div>
             </div>
           ) : (
-            <div className="relative aspect-[4/3] w-full overflow-hidden border border-[#223047] bg-[#080d16]">
+            <div className="space-y-2">
+              {displayedDiff.preprocessing ? <PreprocessingDetails diff={displayedDiff} referenceUrl={current?.result?.preparedReferenceUrl} captureUrl={current?.result?.preparedCaptureUrl} showBoxes /> : <div className="relative aspect-[4/3] w-full overflow-hidden border border-[#223047] bg-[#080d16]">
               <img
                 src={activeInspection.capturedImageUrl}
-                alt="Captured blade with indication bounding boxes"
+                alt="Legacy captured blade with approximate indication bounding boxes"
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-contain"
               />
@@ -319,6 +322,7 @@ export function DifferenceExplorerWorkspace({
                   </span>
                 </div>
               ))}
+            </div>}
             </div>
           )}
         </section>
@@ -332,6 +336,8 @@ export function DifferenceExplorerWorkspace({
             </h2>
           </div>
 
+          {current?.error && <p role="alert" className="text-xs text-amber-300">Live comparison unavailable: {current.error} Showing archived metrics.</p>}
+          <p className="text-xs text-slate-400">{liveDiff ? 'Live experimental recomputation' : 'Archived comparison metrics'} · {displayedDiff.preprocessing?.profile ?? 'Legacy preprocessing'}</p>
           <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-xs">
             <div className="flex justify-between px-3 py-2">
               <span className="text-slate-400">Structural Similarity (SSIM)</span>
