@@ -15,39 +15,41 @@ export interface LoadedImageBuffer {
   naturalHeight: number;
 }
 
-/**
- * Loads an image URL or data URL into a fixed-resolution offscreen canvas RGBA buffer.
- */
-export async function loadImageToBuffer(
-  src: string,
-  targetWidth: number = 320,
-  targetHeight: number = 240
-): Promise<LoadedImageBuffer> {
+async function loadLocalImage(src: string): Promise<HTMLImageElement> {
+  if (!/^\/(?:src\/assets\/images\/[A-Za-z0-9_-]+|api\/uploads\/[a-f0-9-]+)\.(?:jpg|jpeg|png|webp)$/i.test(src) && !src.startsWith('data:image/')) throw new Error('Only local image sources are supported.');
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     el.crossOrigin = 'anonymous';
     el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error(`Unable to load local image: ${src}`));
+    el.onerror = () => reject(new Error('Unable to load the selected local image.'));
     el.src = src;
   });
+  if (!img.naturalWidth || !img.naturalHeight) throw new Error('The selected image has no valid dimensions.');
+  return img;
+}
 
+function imageToBuffer(img: HTMLImageElement, targetWidth: number, targetHeight: number): LoadedImageBuffer {
   const canvas = document.createElement('canvas');
   canvas.width = targetWidth;
   canvas.height = targetHeight;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) {
-    throw new Error('2D canvas context unavailable.');
-  }
+  if (!ctx) throw new Error('2D canvas context unavailable.');
   ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
-  const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+  return { rgba: ctx.getImageData(0, 0, targetWidth, targetHeight).data, width: targetWidth,
+    height: targetHeight, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight };
+}
 
-  return {
-    rgba: imageData.data,
-    width: targetWidth,
-    height: targetHeight,
-    naturalWidth: img.naturalWidth || targetWidth,
-    naturalHeight: img.naturalHeight || targetHeight,
-  };
+export async function loadImageToBuffer(src: string, targetWidth = 320, targetHeight = 240): Promise<LoadedImageBuffer> {
+  return imageToBuffer(await loadLocalImage(src), targetWidth, targetHeight);
+}
+
+/** Optical screening uses a bounded, aspect-preserving sample without upscaling. */
+function qualityOfImage(img: HTMLImageElement, thresholds: QualityThresholds): ImageQualityMetrics {
+  const scale = Math.min(1, 320 / Math.max(img.naturalWidth, img.naturalHeight));
+  const width = Math.max(1, Math.round(img.naturalWidth * scale));
+  const height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const buffer = imageToBuffer(img, width, height);
+  return evaluateImageQuality(buffer.rgba, width, height, img.naturalWidth, img.naturalHeight, thresholds);
 }
 
 export function rgbaBufferToDataUrl(rgba: Uint8ClampedArray, width: number, height: number): string {
@@ -69,22 +71,16 @@ export async function runFullVisualComparison(
   qualityThresholds: QualityThresholds = DEFAULT_QUALITY_THRESHOLDS
 ): Promise<{
   quality: ImageQualityMetrics;
+  referenceQuality: ImageQualityMetrics;
   diff: DifferenceAnalysisResult;
   heatmapDataUrl: string;
 }> {
-  const [refBuf, capBuf] = await Promise.all([
-    loadImageToBuffer(referenceSrc, 320, 240),
-    loadImageToBuffer(capturedSrc, 320, 240),
-  ]);
-
-  const quality = evaluateImageQuality(
-    capBuf.rgba,
-    capBuf.width,
-    capBuf.height,
-    capBuf.naturalWidth,
-    capBuf.naturalHeight,
-    qualityThresholds
-  );
+  const [reference, captured] = await Promise.all([loadLocalImage(referenceSrc), loadLocalImage(capturedSrc)]);
+  const referenceQuality = qualityOfImage(reference, qualityThresholds);
+  const quality = qualityOfImage(captured, qualityThresholds);
+  // Comparison retains the existing coordinates; alignment is developed separately.
+  const refBuf = imageToBuffer(reference, 320, 240);
+  const capBuf = imageToBuffer(captured, 320, 240);
 
   const { analysis, heatmapRgba } = compareImageBuffers(
     refBuf.rgba,
@@ -98,6 +94,7 @@ export async function runFullVisualComparison(
 
   return {
     quality,
+    referenceQuality,
     diff: analysis,
     heatmapDataUrl,
   };
