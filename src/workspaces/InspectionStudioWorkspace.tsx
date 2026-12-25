@@ -10,9 +10,10 @@ import {
   Video,
   VideoOff,
 } from 'lucide-react';
+import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
 import { ImageQualityCard } from '../components/ImageQualityCard';
-import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera, type CameraFrame } from '../components/LocalCameraControls';
-import { LocalImageUpload, type UploadedImageInfo, type ValidatedLocalImage } from '../components/LocalImageUpload';
+import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera } from '../components/LocalCameraControls';
+import { LocalImageUpload, type ValidatedLocalImage } from '../components/LocalImageUpload';
 import { OFFLINE_CALIBRATION_SAMPLES, REFERENCE_IMAGE_LIBRARY } from '../constants/assets';
 import { apiRequest } from '../utils/api';
 import { runFullVisualComparison } from '../utils/imagePipeline';
@@ -94,12 +95,17 @@ export function InspectionStudioWorkspace({
 
   // Capture / Acquisition State
   const [captureMode, setCaptureMode] = useState<'sample' | 'upload' | 'webcam'>('sample');
-  const [capturedImageSrc, setCapturedImageSrc] = useState<string>(OFFLINE_CALIBRATION_SAMPLES[0].imageUrl);
   const [uploadBusy, setUploadBusy] = useState(false);
-  const [uploadedFileInfo, setUploadedFileInfo] = useState<UploadedImageInfo | null>(null);
-  const [capturedSource, setCapturedSource] = useState<'sample' | 'upload' | 'webcam'>('sample');
-  const [capturedIsDataUrl, setCapturedIsDataUrl] = useState<boolean>(false);
-  const [defectProfile, setDefectProfile] = useState<DefectProfileType>('leading_edge_nick');
+  const sessionScope = JSON.stringify([authUser?.id ?? null, selectedComponent?.id ?? null, bladeIndex, effectiveSerial.trim()]);
+  const session = useCaptureSession(sessionScope);
+  const primary = session.primary;
+  const capturedImageSrc = primary?.src ?? '';
+  const capturedSource = primary?.source ?? null;
+  const capturedIsDataUrl = capturedSource === 'webcam' || capturedSource === 'upload';
+  const capturedFrameInfo = primary?.frameInfo ?? null;
+  const defectProfile: DefectProfileType = primary?.defectProfile ?? 'nominal';
+  const primaryKey = primary ? primary.id + ':' + primary.revision : '';
+  const identityLocked = session.photos.length > 0 || uploadBusy;
   const [showOverlayBoxes, setShowOverlayBoxes] = useState<boolean>(true);
   const [showRefSplit, setShowRefSplit] = useState<boolean>(false);
 
@@ -116,18 +122,17 @@ export function InspectionStudioWorkspace({
   const webcamActive = camera.status === 'active';
   const webcamStarting = camera.status === 'starting';
   const [captureError, setCaptureError] = useState<string | null>(null);
-  const [capturedFrameInfo, setCapturedFrameInfo] = useState<Omit<CameraFrame, 'dataUrl'> | null>(null);
 
   // Real-time CV analysis state
   type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
   const [analysis, setAnalysis] = useState<{
-    reference: string; capture: string; revision: number;
+    reference: string; capture: string; photoKey: string; revision: number;
     result: Comparison | null; error: string | null; pending: boolean;
   } | null>(null);
   const [analysisRevision, setAnalysisRevision] = useState(0);
   const [warningAcknowledgement, setWarningAcknowledgement] = useState<{ result: Comparison; reason: string } | null>(null);
   const currentAnalysis = analysis && analysis.reference === referenceImageUrl &&
-    analysis.capture === capturedImageSrc && analysis.revision === analysisRevision ? analysis : null;
+    analysis.capture === capturedImageSrc && analysis.photoKey === primaryKey && analysis.revision === analysisRevision ? analysis : null;
   const result = currentAnalysis?.result ?? null;
   const qualityMetrics = result?.quality ?? null;
   const referenceQuality = result?.referenceQuality ?? null;
@@ -143,6 +148,8 @@ export function InspectionStudioWorkspace({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedRecord, setSavedRecord] = useState<InspectionRecord | null>(null);
+
+  useEffect(() => { setSavedRecord(null); setSaveError(null); }, [sessionScope]);
 
   // Sync when preselected component changes from Engine Explorer or Coverage Map
   useEffect(() => {
@@ -164,44 +171,31 @@ export function InspectionStudioWorkspace({
   useEffect(() => {
     if (!referenceImageUrl || !capturedImageSrc) return;
     let cancelled = false;
-    const key = { reference: referenceImageUrl, capture: capturedImageSrc, revision: analysisRevision };
+    const key = { reference: referenceImageUrl, capture: capturedImageSrc, photoKey: primaryKey, revision: analysisRevision };
     setAnalysis({ ...key, result: null, error: null, pending: true });
     setWarningAcknowledgement(null);
     void runFullVisualComparison(referenceImageUrl, capturedImageSrc, { diffThreshold: 48, minRegionPixels: 32 })
       .then((next) => { if (!cancelled) setAnalysis({ ...key, result: next, error: null, pending: false }); })
       .catch((error) => { if (!cancelled) setAnalysis({ ...key, result: null, error: error instanceof Error ? error.message : 'Optical analysis failed.', pending: false }); });
     return () => { cancelled = true; };
-  }, [referenceImageUrl, capturedImageSrc, analysisRevision]);
+  }, [referenceImageUrl, capturedImageSrc, primaryKey, analysisRevision]);
 
   const handleCaptureFromWebcam = () => {
-    if (!webcamActive || saving) return;
+    if (!webcamActive || saving || uploadBusy) return;
     try {
       const { dataUrl, ...frameInfo } = camera.captureFrame();
-      setAnalysisRevision((previous) => previous + 1);
-      setCapturedImageSrc(dataUrl);
-      setCapturedFrameInfo(frameInfo);
-      setCapturedSource('webcam');
-      setUploadedFileInfo(null);
-      setCapturedIsDataUrl(true);
-      setDefectProfile('nominal');
-      setSavedRecord(null);
-      setCaptureError(null);
-      setSaveError(null);
+      if (session.acquire({ src: dataUrl, source: 'webcam', encodedBytes: frameInfo.encodedBytes, capturedAt: frameInfo.capturedAt, frameInfo, defectProfile: 'nominal' })) {
+        setSavedRecord(null); setCaptureError(null); setSaveError(null);
+      }
     } catch (err) {
       setCaptureError(err instanceof Error ? err.message : 'Unable to capture the camera frame.');
     }
   };
 
   const handleValidatedUpload = ({ dataUrl, ...fileInfo }: ValidatedLocalImage) => {
-    setAnalysisRevision((previous) => previous + 1);
-    setCapturedImageSrc(dataUrl);
-    setCapturedSource('upload');
-    setUploadedFileInfo(fileInfo);
-    setCapturedFrameInfo(null);
-    setCapturedIsDataUrl(true);
-    setDefectProfile('nominal');
-    setSavedRecord(null);
-    setSaveError(null);
+    if (session.acquire({ src: dataUrl, source: 'upload', encodedBytes: fileInfo.encodedBytes, capturedAt: fileInfo.selectedAt, uploadInfo: fileInfo, defectProfile: 'nominal' })) {
+      setSavedRecord(null); setSaveError(null);
+    }
   };
 
   const handleComponentChange = (newCompId: number) => {
@@ -237,8 +231,12 @@ export function InspectionStudioWorkspace({
       setSaveError('Component serial number is required.');
       return;
     }
-    if (capturedSource !== captureMode) {
-      setSaveError('Acquire an image in the selected capture mode before saving. The preview is from a different source.');
+    if (!primary || session.retake) {
+      setSaveError('Acquire a primary image and finish or cancel any pending retake before saving.');
+      return;
+    }
+    if (session.photos.length !== 1) {
+      setSaveError('Multi-view evidence archiving is pending integration. Only a single-view photo set can be saved at this stage.');
       return;
     }
     if (qualityFailed) { setSaveError('Image quality failed. Retake or replace the affected image before saving.'); return; }
@@ -344,6 +342,7 @@ export function InspectionStudioWorkspace({
             </label>
             <select
               id="studio-component"
+              disabled={identityLocked || saving}
               value={selectedComponent?.id ?? ''}
               onChange={(e) => handleComponentChange(Number(e.target.value))}
               className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
@@ -356,6 +355,7 @@ export function InspectionStudioWorkspace({
             </select>
           </div>
 
+          {identityLocked && <p className="text-[11px] text-amber-300">Component and blade identity are locked for this photo set. Clear the set before changing them.</p>}
           <div className="grid grid-cols-3 gap-2">
             <div className="col-span-2">
               <label htmlFor="studio-serial" className="mb-1 block text-xs text-slate-300">
@@ -365,7 +365,7 @@ export function InspectionStudioWorkspace({
                 id="studio-serial"
                 type="text"
                 value={effectiveSerial}
-                readOnly={!!registeredBlade}
+                readOnly={!!registeredBlade || identityLocked || saving}
                 onChange={(e) => setSerialNumber(e.target.value)}
                 placeholder="HPT1-B042"
                 className="w-full border border-[#223047] bg-[#080d16] px-2.5 py-2 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
@@ -378,6 +378,7 @@ export function InspectionStudioWorkspace({
               </label>
               <input
                 id="studio-blade-slot"
+                disabled={identityLocked || saving}
                 type="number"
                 min={1}
                 max={selectedComponent?.bladeCount ?? 64}
@@ -577,11 +578,11 @@ export function InspectionStudioWorkspace({
                         <button
                           type="button"
                           onClick={handleCaptureFromWebcam}
-                          disabled={!webcamActive || !camera.frameReady || saving}
+                          disabled={!webcamActive || !camera.frameReady || saving || uploadBusy}
                           className="flex items-center gap-1.5 border border-emerald-500 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                         >
                           <Camera className="h-3.5 w-3.5" />
-                          Capture Image
+                          {session.retake ? 'Retake view' : 'Add photo'}
                         </button>
                         <button
                           type="button"
@@ -603,10 +604,10 @@ export function InspectionStudioWorkspace({
 
             {captureMode === 'upload' && (
               <LocalImageUpload
-                key={selectedComponent?.id ?? 'none'}
-                label="Import local inspection photograph"
-                currentFile={capturedSource === 'upload' ? uploadedFileInfo : null}
-                hasExistingImage={capturedSource === 'upload'}
+                key={sessionScope + ':' + (session.retake?.id ?? 'add')}
+                label={session.retake ? 'Replace selected view' : 'Add local inspection photograph'}
+                currentFile={session.retake?.uploadInfo ?? null}
+                hasExistingImage={Boolean(session.retake)}
                 disabled={saving}
                 onImage={handleValidatedUpload}
                 onBusyChange={setUploadBusy}
@@ -625,16 +626,11 @@ export function InspectionStudioWorkspace({
                       <button
                         key={sample.id}
                         type="button"
+                        disabled={saving || uploadBusy}
                         onClick={() => {
-                          setAnalysisRevision((previous) => previous + 1);
-                          setCapturedImageSrc(sample.imageUrl);
-                          setCapturedSource('sample');
-                          setUploadedFileInfo(null);
-                          setCapturedFrameInfo(null);
-                          setCapturedIsDataUrl(false);
-                          setDefectProfile(sample.defectProfile);
-                          setSerialNumber(sample.suggestedSerial);
-                          setSavedRecord(null);
+                          if (session.acquire({ src: sample.imageUrl, source: 'sample', encodedBytes: 0, capturedAt: new Date().toISOString(), defectProfile: sample.defectProfile, sampleLabel: sample.label })) {
+                            setSavedRecord(null); setSaveError(null);
+                          }
                         }}
                         className={`border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
                           active
@@ -651,11 +647,19 @@ export function InspectionStudioWorkspace({
             )}
           </div>
 
+          <div className="border-b border-[#223047] p-4">
+            <CaptureSessionGallery session={session} disabled={saving || uploadBusy}
+              onRetake={(photo) => { if (photo.source !== 'webcam') camera.stop(); setCaptureMode(photo.source); setCaptureError(null); }}
+              onPrimaryChanged={() => { setSavedRecord(null); setSaveError(null); }}
+              onClear={() => { setSavedRecord(null); setSaveError(null); }} />
+            <p className="mt-2 text-[11px] text-slate-400">Choose a view matching the reference framing for primary comparison. Additional views are assessed independently and not combined into a defect diagnosis. Photo sets are temporary; changing account or blade identity resets the set.</p>
+          </div>
+
           {/* Main Image Preview with Live Indication Bounding Boxes */}
           <div className="flex flex-1 flex-col p-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-mono text-[11px] text-slate-300">
-                ACTIVE CAPTURE PREVIEW · {effectiveSerial || 'UNSET'} · {capturedSource === 'sample' ? 'CALIBRATION SAMPLE' : capturedSource === 'upload' ? 'FILE UPLOAD' : 'WEBCAM'}
+                PRIMARY CAPTURE · {primary?.angle ?? 'NO PHOTO'} · {capturedSource === 'sample' ? 'CALIBRATION SAMPLE' : capturedSource === 'upload' ? 'FILE UPLOAD' : capturedSource === 'webcam' ? 'WEBCAM' : 'AWAITING ACQUISITION'}
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -693,7 +697,8 @@ export function InspectionStudioWorkspace({
                 <span>Captured {new Date(capturedFrameInfo.capturedAt).toLocaleString()}</span>
               </div>
             )}
-            {capturedSource !== captureMode && <p className="mb-2 text-xs text-amber-300">Preview contains an earlier image from another capture mode. Acquire a new image before saving.</p>}
+            {primary?.uploadInfo && <p className="mb-2 break-words font-mono text-[11px] text-slate-400">{primary.uploadInfo.fileName} · {primary.uploadInfo.width} × {primary.uploadInfo.height} px</p>}
+            {!primary && <p className="mb-2 text-xs text-slate-400">Acquire or select a primary photo to begin comparison.</p>}
             <div className={`grid flex-1 gap-3 ${showRefSplit ? 'grid-cols-2' : 'grid-cols-1'}`}>
               {showRefSplit && (
                 <div className="relative overflow-hidden border border-[#223047] bg-[#080d16]">
@@ -710,12 +715,12 @@ export function InspectionStudioWorkspace({
               )}
 
               <div className="relative overflow-hidden border border-[#223047] bg-[#080d16]">
-                <img
+                {capturedImageSrc ? <img
                   src={capturedImageSrc}
-                  alt="Captured inspection blade"
+                  alt="Primary inspection photograph"
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-contain"
-                />
+                /> : <div className="flex min-h-32 items-center justify-center p-4 text-xs text-slate-400">No primary image</div>}
                 {/* Detected CV Indication Boxes */}
                 {showOverlayBoxes &&
                   diffAnalysis?.indications.map((ind) => (
@@ -741,7 +746,7 @@ export function InspectionStudioWorkspace({
                     </div>
                   ))}
                 <div className="absolute top-2 left-2 border border-[#223047] bg-[#0b1220]/90 px-2 py-0.5 font-mono text-[10px] text-slate-200">
-                  INSPECTION CAPTURE
+                  {primary ? 'PRIMARY INSPECTION CAPTURE' : 'NO CAPTURE'}
                 </div>
               </div>
             </div>
@@ -853,10 +858,11 @@ export function InspectionStudioWorkspace({
           )}
 
           <div className="mt-auto pt-4">
+            {session.photos.length > 1 && <p className="mb-2 text-xs text-amber-300">Multi-view archiving is not connected yet. The full photo set remains in this session; saving is disabled until integration in the next phase.</p>}
             <button
               type="button"
               onClick={handleSaveEvidence}
-              disabled={saving || analyzing || uploadBusy || capturedSource !== captureMode || !qualityAccepted}
+              disabled={saving || analyzing || uploadBusy || !!session.retake || session.photos.length !== 1 || !qualityAccepted}
               className="flex w-full items-center justify-center gap-2 border border-sky-500 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
