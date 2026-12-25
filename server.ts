@@ -29,6 +29,8 @@ import type {
   EngineRecord,
   EngineSectionId,
   InspectionRecord,
+  InspectionReviewDashboard,
+  InspectionReviewSummary,
   InspectionStatus,
   UserRole,
   WorkstationHealth,
@@ -402,6 +404,78 @@ function getMaintenanceDashboard(now = new Date()): MaintenanceDashboard {
   return { asOfDate, upcomingDays, upcomingHours, counts, orders };
 }
 
+// This is a planning target for the pending review queue; it is not a
+// maintenance release limit. Holds remain open until a human disposition.
+function getInspectionReviewDashboard(inspections: InspectionRecord[], now = new Date()): InspectionReviewDashboard {
+  const pendingReviewTargetHours = 48;
+  const nowMs = now.getTime();
+  const targetMs = pendingReviewTargetHours * 3600000;
+  const counts: InspectionReviewDashboard['counts'] = {
+    pending_review: 0, hold: 0, approved: 0, rejected: 0,
+  };
+  const isOpen = (status: InspectionStatus) => status === 'pending_review' || status === 'hold';
+
+  const records: InspectionReviewSummary[] = inspections.map((inspection) => {
+    counts[inspection.status]++;
+    const indications = inspection.diffAnalysis?.indications;
+    const entries = Array.isArray(indications) ? indications : [];
+    const criticalIndications = entries.filter((entry) => entry?.severity === 'critical').length;
+    const severityDataIncomplete = !Array.isArray(indications) ||
+      entries.length !== inspection.indicationsCount ||
+      entries.some((entry) => !entry || !['minor', 'moderate', 'critical'].includes(entry.severity));
+    const createdMs = Date.parse(inspection.createdAt);
+    // Pending age starts at record creation; hold age starts at latest
+    // recorded hold disposition (not an inferred hold-start time).
+    const ageStart = inspection.status === 'pending_review' ? createdMs :
+      inspection.status === 'hold' && inspection.reviewedAt ? Date.parse(inspection.reviewedAt) : NaN;
+    const ageHours = Number.isFinite(ageStart) && ageStart <= nowMs ? (nowMs - ageStart) / 3600000 : null;
+    const reviewDeadlineAt = inspection.status === 'pending_review' && ageHours !== null
+      ? new Date(createdMs + targetMs).toISOString() : null;
+    const captureSource = inspection.metadata?.captureSource;
+    return {
+      inspectionId: inspection.id,
+      recordCode: inspection.recordCode,
+      engineId: inspection.engineId,
+      engineSerial: inspection.engineSerial,
+      componentCode: inspection.componentCode,
+      componentName: inspection.componentName,
+      bladeIndex: inspection.bladeIndex,
+      status: inspection.status,
+      technicianName: inspection.technicianName,
+      createdAt: inspection.createdAt,
+      reviewedAt: inspection.reviewedAt,
+      reviewedBy: inspection.reviewedBy,
+      captureSource: captureSource === 'webcam' || captureSource === 'upload' || captureSource === 'calibration_sample'
+        ? captureSource : 'unknown',
+      reportedIndications: inspection.indicationsCount,
+      criticalIndications,
+      severityDataIncomplete,
+      ageHours,
+      reviewDeadlineAt,
+      overdue: inspection.status === 'pending_review' && ageHours !== null && ageHours >= pendingReviewTargetHours,
+    };
+  });
+  const open = records.filter((record) => isOpen(record.status));
+  // Prioritize critical flags and overdue pending reviews among open records.
+  const priority = (record: InspectionReviewSummary) => !isOpen(record.status) ? 4 :
+    record.criticalIndications > 0 ? 0 : record.overdue ? 1 : record.status === 'hold' ? 2 : 3;
+  records.sort((a, b) => priority(a) - priority(b) ||
+    (isOpen(a.status) && isOpen(b.status) ? (b.ageHours ?? -1) - (a.ageHours ?? -1) :
+      (b.reviewedAt ?? b.createdAt).localeCompare(a.reviewedAt ?? a.createdAt)) ||
+    b.inspectionId - a.inspectionId);
+  return {
+    asOf: now.toISOString(),
+    pendingReviewTargetHours,
+    counts,
+    overduePendingRecords: open.filter((record) => record.overdue).length,
+    openCriticalRecords: open.filter((record) => record.criticalIndications > 0).length,
+    openCriticalIndications: open.reduce((sum, record) => sum + record.criticalIndications, 0),
+    openIncompleteSeverityRecords: open.filter((record) => record.severityDataIncomplete).length,
+    openUnknownAgeRecords: open.filter((record) => record.ageHours === null).length,
+    records,
+  };
+}
+
 app.get('/api/dashboard', requireAuth(), (_req, res) => {
   const registeredEngines = (db.prepare('SELECT COUNT(*) AS count FROM engines').get() as { count: number }).count;
   const registeredComponents = (db.prepare('SELECT COUNT(*) AS count FROM components').get() as { count: number }).count;
@@ -538,7 +612,8 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
     )
     .all() as Array<{ date: string; total: number; with_indications: number; approved: number }>;
 
-  const recentActivity = getAllInspections().slice(0, 8);
+  const allInspections = getAllInspections();
+  const recentActivity = allInspections.slice(0, 8);
   const payload: DashboardPayload = {
     counts: {
       registeredEngines,
@@ -551,6 +626,7 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
     componentStatus,
     engineProgress,
     maintenance: getMaintenanceDashboard(),
+    reviews: getInspectionReviewDashboard(allInspections),
     inspectionHistory: historyRows.map((h) => ({
       date: h.date,
       total: Number(h.total),
