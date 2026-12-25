@@ -8,11 +8,12 @@ import {
   YAxis,
 } from 'recharts';
 import { ArrowRight, RefreshCw } from 'lucide-react';
-import type { DashboardPayload, WorkspaceId } from '../types';
+import type { DashboardPayload, HealthMonitorState, WorkspaceId } from '../types';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 
 interface OverviewWorkspaceProps {
   dashboard: DashboardPayload | null;
+  health: HealthMonitorState;
   cameraStatus: 'available' | 'unavailable' | 'checking';
   loading: boolean;
   onRefresh: () => void;
@@ -21,28 +22,70 @@ interface OverviewWorkspaceProps {
 
 export function OverviewWorkspace({
   dashboard,
+  health,
   cameraStatus,
   loading,
   onRefresh,
   onNavigate,
 }: OverviewWorkspaceProps) {
+  const snapshot = health.status === 'reachable' ? health.snapshot : null;
+  const healthRows = [
+    { label: 'Local server', value: snapshot ? `REACHABLE (PORT ${snapshot.port})` : health.status.toUpperCase(), tone: snapshot ? 'text-emerald-400' : health.status === 'checking' ? 'text-slate-400' : 'text-rose-400' },
+    { label: 'Database connection', value: snapshot ? (snapshot.databaseConnected ? `CONNECTED (${snapshot.databasePath})` : 'UNAVAILABLE') : 'UNKNOWN', tone: snapshot?.databaseConnected ? 'text-emerald-400' : snapshot ? 'text-rose-400' : 'text-slate-400' },
+    { label: 'Camera input', value: cameraStatus === 'available' ? 'VIDEO INPUT DETECTED' : cameraStatus === 'checking' ? 'CHECKING' : 'NOT DETECTED / ACCESS UNKNOWN', tone: cameraStatus === 'available' ? 'text-emerald-400' : cameraStatus === 'checking' ? 'text-slate-400' : 'text-amber-400' },
+    { label: 'Operation mode', value: snapshot ? (snapshot.offlineMode ? 'LOCAL ONLY' : 'NOT LOCAL ONLY') : 'UNKNOWN', tone: snapshot?.offlineMode ? 'text-sky-400' : 'text-slate-400' },
+    { label: 'Evidence folder access', value: snapshot ? (snapshot.evidenceStorageAccessible ? 'READ / WRITE ACCESS' : 'UNAVAILABLE') : 'UNKNOWN', tone: snapshot?.evidenceStorageAccessible ? 'text-emerald-400' : snapshot ? 'text-rose-400' : 'text-slate-400' },
+    { label: 'Local evidence files', value: snapshot?.localUploadsCount == null ? 'UNKNOWN' : `${snapshot.localUploadsCount} files`, tone: 'text-slate-200' },
+    { label: 'Server uptime', value: snapshot ? `${Math.floor(snapshot.uptimeSeconds / 3600)}h ${Math.floor(snapshot.uptimeSeconds % 3600 / 60)}m ${snapshot.uptimeSeconds % 60}s` : 'UNKNOWN', tone: 'text-slate-200' },
+  ];
+  const healthPanel = (
+    <section className="flex flex-col border border-[#223047] bg-[#0f1724] xl:col-span-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#223047] px-4 py-2.5">
+        <h2 className="text-xs font-semibold text-slate-100">Local Workstation System Status</h2>
+        <span className="text-[11px] text-slate-400">Auto-refresh · 15s</span>
+      </div>
+      <dl className="divide-y divide-[#1b293f] px-4 text-xs" aria-live="polite">
+        {healthRows.map((row) => (
+          <div key={row.label} className="flex items-center justify-between gap-3 py-3">
+            <dt className="text-slate-400">{row.label}</dt>
+            <dd className={`text-right font-mono font-medium break-words ${row.tone}`}>{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="mt-auto space-y-1 border-t border-[#223047] bg-[#0b1220] px-4 py-2.5 text-[11px] text-slate-400">
+        <div>Last check: {health.checkedAt ? new Date(health.checkedAt).toLocaleTimeString() : 'Not yet checked'}</div>
+        {health.status === 'unreachable' && health.snapshot && (
+          <div className="text-amber-300">Last successful response: {new Date(health.snapshot.serverTimestamp).toLocaleString()}. Cached metrics are not shown as current.</div>
+        )}
+        {cameraStatus === 'unavailable' && <div>Camera permission or hardware may be unavailable; use upload if needed.</div>}
+      </div>
+    </section>
+  );
+
   if (loading && !dashboard) {
     return (
-      <div className="flex h-64 items-center justify-center border border-[#223047] bg-[#0f1724] text-xs text-slate-400">
-        Loading local SQLite inspection repository...
+      <div className="space-y-4">
+        <div className="flex h-24 items-center justify-center border border-[#223047] bg-[#0f1724] text-xs text-slate-400">
+          Loading local SQLite inspection repository...
+        </div>
+        {healthPanel}
       </div>
     );
   }
 
   if (!dashboard) {
     return (
-      <div className="border border-rose-500/40 bg-rose-950/20 p-5 text-xs text-rose-300">
-        Unable to load dashboard summary from local server.
+      <div className="space-y-4">
+        <div className="flex items-center justify-between gap-3 border border-[#223047] bg-[#0f1724] p-5 text-xs text-slate-300">
+          <span>Dashboard summary unavailable. Sign in or refresh to load local inspection records.</span>
+          <button type="button" onClick={onRefresh} className="shrink-0 text-sky-400 hover:text-sky-300">Refresh Data</button>
+        </div>
+        {healthPanel}
       </div>
     );
   }
 
-  const { counts, systemStatus, componentStatus, inspectionHistory, recentActivity } = dashboard;
+  const { counts, componentStatus, inspectionHistory, recentActivity } = dashboard;
 
   const kpis = [
     { label: 'Registered Engines', value: counts.registeredEngines, unit: 'UNITS', tone: 'text-slate-100' },
@@ -148,58 +191,7 @@ export function OverviewWorkspace({
           </div>
         </section>
 
-        <section className="flex flex-col border border-[#223047] bg-[#0f1724] xl:col-span-4">
-          <div className="border-b border-[#223047] px-4 py-2.5">
-            <h2 className="text-xs font-semibold text-slate-100">
-              Local Workstation System Status
-            </h2>
-          </div>
-          <div className="divide-y divide-[#1b293f] px-4 text-xs">
-            <div className="flex items-center justify-between py-3">
-              <span className="text-slate-400">Local Server Status</span>
-              <span className="font-mono font-medium text-emerald-400">
-                ● {systemStatus.serverStatus.toUpperCase()} (PORT 3000)
-              </span>
-            </div>
-            <div className="flex items-center justify-between py-3">
-              <span className="text-slate-400">Database Connection</span>
-              <span className={`font-mono font-medium ${systemStatus.databaseConnected ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {systemStatus.databaseConnected ? `● CONNECTED (${systemStatus.databasePath})` : '✖ DISCONNECTED'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between py-3">
-              <span className="text-slate-400">Camera Availability</span>
-              <span
-                className={`font-mono font-medium ${
-                  cameraStatus === 'available'
-                    ? 'text-emerald-400'
-                    : cameraStatus === 'checking'
-                      ? 'text-slate-400'
-                      : 'text-amber-400'
-                }`}
-              >
-                {cameraStatus === 'available'
-                  ? '● VIDEO INPUT DETECTED'
-                  : cameraStatus === 'checking'
-                    ? 'CHECKING HARDWARE...'
-                    : '▲ NO HARDWARE CAMERA (UPLOAD/SAMPLE READY)'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between py-3">
-              <span className="text-slate-400">Offline Operation Mode</span>
-              <span className="font-mono font-medium text-sky-400">
-                ● ENFORCED LOCAL-ONLY
-              </span>
-            </div>
-            <div className="flex items-center justify-between py-3">
-              <span className="text-slate-400">Local Evidence Uploads</span>
-              <span className="font-mono text-slate-200">{systemStatus.localUploadsCount} files on disk</span>
-            </div>
-          </div>
-          <div className="mt-auto border-t border-[#223047] bg-[#0b1220] px-4 py-2.5 text-[11px] text-slate-400">
-            All metrics reflect live SQLite queries. No external cloud calls or internet dependencies.
-          </div>
-        </section>
+        {healthPanel}
       </div>
 
       {/* Bottom Row: Component Inspection Status + Recent Activity */}
