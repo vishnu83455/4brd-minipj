@@ -9,7 +9,7 @@ import {
   YAxis,
 } from 'recharts';
 import { ArrowRight, RefreshCw } from 'lucide-react';
-import type { BladeProgress, DashboardPayload, HealthMonitorState, MaintenanceDashboard, MaintenanceDeadlineStatus, InspectionReviewDashboard, InspectionStatus, WorkspaceId } from '../types';
+import type { BladeProgress, DashboardPayload, HealthMonitorState, MaintenanceDashboard, MaintenanceDeadlineStatus, InspectionReviewDashboard, InspectionStatus, EvidenceActivityDashboard, EvidenceIssue, EvidenceFileStatus, WorkspaceId } from '../types';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 
 interface OverviewWorkspaceProps {
@@ -243,6 +243,125 @@ function InspectionReviewMonitor({ reviews, onOpen, onViewAll }: {
       </div>
       <p className="border-t border-[#223047] px-4 py-2.5 text-[11px] text-slate-400">Review counts describe recorded dispositions, not current blade coverage or airworthiness. Automated severity is decision support, not a confirmed defect diagnosis.</p>
     </section>
+  );
+}
+
+const EVIDENCE_STATUS_LABELS: Record<EvidenceFileStatus, string> = {
+  present: 'File present', missing: 'Missing file', unreadable: 'Unreadable / empty',
+  invalid: 'Invalid reference', not_served: 'Source only — not in served build', unknown: 'Unable to verify',
+};
+const EVIDENCE_FIELDS: Record<EvidenceIssue['field'], string> = {
+  captured_image: 'Captured image', inspection_reference: 'Inspection reference', component_reference: 'Component baseline',
+};
+
+function EvidenceActivityMonitor({ evidence, onNavigate }: {
+  evidence: EvidenceActivityDashboard;
+  onNavigate: OverviewWorkspaceProps['onNavigate'];
+}) {
+  type IssueFilter = 'all' | EvidenceIssue['status'];
+  const [filter, setFilter] = useState<IssueFilter>('all');
+  const [page, setPage] = useState(0);
+  const issues = evidence.issues.filter((issue) => filter === 'all' || issue.status === filter);
+  const pageSize = 10;
+  const pages = Math.max(1, Math.ceil(issues.length / pageSize));
+  const currentPage = Math.min(page, pages - 1);
+  const issuePage = issues.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
+  const count = (value: number | null) => value === null ? 'Unknown' : value.toLocaleString();
+  const bytes = (value: number | null) => value === null ? 'Unknown' :
+    value < 1024 ? `${value} B` : value < 1048576 ? `${(value / 1024).toFixed(1)} KiB` : `${(value / 1048576).toFixed(2)} MiB`;
+  const date = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : 'Unknown';
+  return (
+    <div className="space-y-4">
+      <section className="border border-[#223047] bg-[#0f1724]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#223047] px-4 py-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">Evidence Storage &amp; Capture Sources</h2>
+            <p className="mt-1 text-xs text-slate-400">Local inventory · as of {date(evidence.asOf)}</p>
+          </div>
+          <button type="button" onClick={() => onNavigate('evidence-explorer')} className="text-xs text-sky-400 hover:text-sky-300">Open Evidence Explorer</button>
+        </div>
+        <div className="grid grid-cols-2 gap-3 border-b border-[#223047] p-4 md:grid-cols-4">
+          {[
+            ['Local upload files', count(evidence.storage.uploadFiles)],
+            ['Upload storage size', bytes(evidence.storage.uploadBytes)],
+            ['Unlinked upload files', count(evidence.storage.unreferencedUploadFiles)],
+            ['Report export logs', count(evidence.reports.total)],
+          ].map(([label, value]) => <div key={label}><div className="text-xs text-slate-400">{label}</div><div className="mt-1 font-mono text-lg text-slate-100">{value}</div></div>)}
+        </div>
+        {!evidence.storage.accessible && <p role="status" className="border-b border-[#223047] px-4 py-3 text-xs text-amber-300">Unable to read the complete upload inventory. Storage totals are unknown.</p>}
+        <div className="grid gap-4 p-4 lg:grid-cols-2">
+          <div>
+            <h3 className="mb-2 text-xs font-semibold text-slate-100">Recorded capture method</h3>
+            <dl className="grid grid-cols-2 gap-2 text-xs">
+              {[
+                ['Webcam', evidence.captureSources.webcam], ['File upload', evidence.captureSources.upload],
+                ['Calibration sample', evidence.captureSources.calibration_sample], ['Unknown', evidence.captureSources.unknown],
+              ].map(([label, value]) => <div key={label} className="border border-[#223047] p-3"><dt className="text-slate-400">{label}</dt><dd className="mt-1 font-mono text-lg text-slate-100">{value}</dd></div>)}
+            </dl>
+          </div>
+          <div>
+            <h3 className="mb-2 text-xs font-semibold text-slate-100">Captured image reference location</h3>
+            <dl className="space-y-2 text-xs">
+              <div className="flex justify-between gap-2 border border-[#223047] p-3"><dt className="text-slate-400">Bundled asset paths</dt><dd className="font-mono text-slate-100">{evidence.bundledCaptureRecords}</dd></div>
+              <div className="flex justify-between gap-2 border border-[#223047] p-3"><dt className="text-slate-400">Local upload paths</dt><dd className="font-mono text-slate-100">{evidence.uploadCaptureRecords}</dd></div>
+            </dl>
+            <p className="mt-2 text-[11px] text-slate-400">Capture method is recorded metadata; an upload or webcam label does not verify real-world provenance. Unlinked uploads are not automatically deleted.</p>
+          </div>
+        </div>
+      </section>
+
+      <section className="border border-[#223047] bg-[#0f1724]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#223047] px-4 py-3">
+          <div><h2 className="text-sm font-semibold text-slate-100">Evidence Reference Alerts</h2><p className="mt-1 text-xs text-slate-400">{evidence.affectedInspections} inspection record(s) · {evidence.affectedComponentBaselines} component baseline(s) affected</p></div>
+          <label className="flex items-center gap-2 text-xs text-slate-300">Status
+            <select className="border border-[#223047] bg-[#151f30] px-2 py-1.5 text-slate-100" value={filter} onChange={(event) => { setFilter(event.target.value as IssueFilter); setPage(0); }}>
+              <option value="all">All alerts</option>
+              {(Object.keys(EVIDENCE_STATUS_LABELS) as EvidenceFileStatus[]).filter((status) => status !== 'present').map((status) => <option key={status} value={status}>{EVIDENCE_STATUS_LABELS[status]} ({evidence.referenceStatusCounts[status]})</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="grid grid-cols-2 gap-2 border-b border-[#223047] p-4 sm:grid-cols-3 xl:grid-cols-6">
+          {(Object.keys(EVIDENCE_STATUS_LABELS) as EvidenceFileStatus[]).map((status) => <div key={status}><div className="text-xs text-slate-400">{EVIDENCE_STATUS_LABELS[status]}</div><div className={`mt-1 font-mono text-lg ${status === 'present' ? 'text-emerald-400' : evidence.referenceStatusCounts[status] ? 'text-amber-300' : 'text-slate-400'}`}>{evidence.referenceStatusCounts[status]}</div></div>)}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-[#223047] bg-[#0b1220] text-slate-400"><tr>{['Record / component', 'Engine', 'Reference', 'File status', 'Action'].map((label) => <th key={label} scope="col" className="whitespace-nowrap px-4 py-2 font-medium">{label}</th>)}</tr></thead>
+            <tbody className="divide-y divide-[#1b293f]">
+              {issuePage.map((issue) => <tr key={`${issue.inspectionId ?? 'component'}-${issue.componentId}-${issue.field}`}>
+                <td className="px-4 py-3"><div className="font-mono font-semibold text-slate-100">{issue.recordCode}</div><div className="text-slate-400">{issue.componentCode}</div></td>
+                <td className="px-4 py-3 font-mono text-slate-300">{issue.engineSerial}</td>
+                <td className="px-4 py-3 text-slate-300">{EVIDENCE_FIELDS[issue.field]}</td>
+                <td className="px-4 py-3 text-amber-300">{EVIDENCE_STATUS_LABELS[issue.status]}</td>
+                <td className="whitespace-nowrap px-4 py-3"><button type="button" onClick={() => issue.inspectionId === null ? onNavigate('engine-explorer', { componentId: issue.componentId }) : onNavigate('evidence-explorer', { inspectionId: issue.inspectionId })} className="text-sky-400 hover:text-sky-300">{issue.inspectionId === null ? 'Open component' : 'Open evidence'}</button></td>
+              </tr>)}
+              {issuePage.length === 0 && <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-400">No alerts match the current filter.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#223047] px-4 py-3 text-[11px] text-slate-400">
+          <span>File metadata checks only; file presence does not establish image integrity, authenticity or successful decoding.</span>
+          <div className="flex items-center gap-2"><button type="button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)} className="border border-[#223047] px-2 py-1 disabled:opacity-40">Previous</button><span>Page {currentPage + 1} of {pages}</span><button type="button" disabled={currentPage >= pages - 1} onClick={() => setPage(currentPage + 1)} className="border border-[#223047] px-2 py-1 disabled:opacity-40">Next</button></div>
+        </div>
+      </section>
+
+      <div className="grid gap-4 xl:grid-cols-2">
+        <section className="border border-[#223047] bg-[#0f1724]">
+          <div className="flex items-center justify-between gap-2 border-b border-[#223047] px-4 py-3"><h2 className="text-sm font-semibold text-slate-100">Recent Report Exports</h2><button type="button" onClick={() => onNavigate('reports')} className="text-xs text-sky-400 hover:text-sky-300">Open Reports</button></div>
+          <div className="divide-y divide-[#1b293f] text-xs">
+            {evidence.reports.recent.map((report) => <div key={report.id} className="flex items-center justify-between gap-3 px-4 py-3"><div><div className="font-mono font-semibold text-sky-300">{report.reportCode}</div><div className="mt-1 text-slate-300">{report.recordCode} · {report.generatedBy}</div><div className="mt-1 text-slate-400">{date(report.createdAt)} · {report.dispositionAtExport}</div></div><button type="button" onClick={() => onNavigate('reports', { inspectionId: report.inspectionId })} className="shrink-0 text-sky-400 hover:text-sky-300">Open record</button></div>)}
+            {evidence.reports.recent.length === 0 && <p className="px-4 py-4 text-slate-400">No report exports logged.</p>}
+          </div>
+          <p className="border-t border-[#223047] px-4 py-3 text-[11px] text-slate-400">Export records do not prove a PDF is still present on disk.</p>
+        </section>
+        <section className="border border-[#223047] bg-[#0f1724]">
+          <div className="border-b border-[#223047] px-4 py-3"><h2 className="text-sm font-semibold text-slate-100">Recent System Activity</h2></div>
+          {evidence.recentAuditEvents === null ? <p className="px-4 py-4 text-xs text-slate-400">Audit activity is restricted to inspector and administrator accounts.</p> : <div className="divide-y divide-[#1b293f] text-xs">
+            {evidence.recentAuditEvents.map((event) => <div key={event.id} className="px-4 py-3"><div className="flex flex-wrap items-baseline justify-between gap-2"><span className="font-medium text-slate-100">{event.action.replace(/_/g, ' ').toLowerCase()}</span><span className="text-[11px] text-slate-400">{date(event.createdAt)}</span></div><div className="mt-1 break-words font-mono text-slate-400">{event.actor} · {event.entityType} {event.entityId}</div></div>)}
+            {evidence.recentAuditEvents.length === 0 && <p className="px-4 py-4 text-slate-400">No audit activity recorded.</p>}
+          </div>}
+        </section>
+      </div>
+    </div>
   );
 }
 
@@ -489,6 +608,8 @@ export function OverviewWorkspace({
 
         {healthPanel}
       </div>
+
+      <EvidenceActivityMonitor evidence={dashboard.evidenceActivity} onNavigate={onNavigate} />
 
       {/* Bottom Row: Component Inspection Status + Recent Activity */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
