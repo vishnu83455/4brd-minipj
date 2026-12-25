@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import { LOCAL_BLADE_ASSETS } from './src/constants/assets';
 import { inspectImageBytes, MAX_IMAGE_BYTES } from './src/utils/imageValidation';
 import { isConsistentQualityAssessment } from './src/utils/cvAnalysis';
 import { db, DB_PATH, UPLOADS_DIR, initializeDatabase } from './src/server/db';
@@ -31,6 +32,8 @@ import type {
   EngineRecord,
   EngineSectionId,
   InspectionRecord,
+  InspectionPhotoSet,
+  ArchivedInspectionPhoto,
   InspectionReviewDashboard,
   InspectionReviewSummary,
   EvidenceActivityDashboard,
@@ -48,7 +51,11 @@ initializeDatabase();
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '15mb' }));
+const standardJson = express.json({ limit: '15mb' });
+app.use((req, res, next) => {
+  if (req.method === 'POST' && /^\/api\/inspections\/?$/.test(req.path)) { next(); return; }
+  standardJson(req, res, next);
+});
 
 // Security headers suitable for embedded preview and offline workstation
 app.use((_req, res, next) => {
@@ -64,6 +71,7 @@ const SAFE_UPLOAD_FILENAME = /^[a-f0-9-]+\.(jpg|jpeg|png|webp)$/;
 
 function mapInspectionRow(row: Record<string, unknown>): InspectionRecord {
   return {
+    photoSet: row.photo_set_json ? JSON.parse(String(row.photo_set_json)) : null,
     id: Number(row.id),
     recordCode: String(row.record_code),
     engineId: Number(row.engine_id),
@@ -98,13 +106,14 @@ function getAllInspections(): InspectionRecord[] {
   const rows = db
     .prepare(
       `
-      SELECT i.*,
+      SELECT i.*, ps.manifest_json AS photo_set_json,
              e.serial_number AS engine_serial,
              e.model_code AS engine_model,
              c.component_code,
              c.name AS component_name,
              c.section AS component_section
       FROM inspections i
+      LEFT JOIN inspection_photo_sets ps ON ps.inspection_id = i.id
       JOIN engines e ON e.id = i.engine_id
       JOIN components c ON c.id = i.component_id
       ORDER BY i.created_at DESC, i.id DESC
@@ -565,6 +574,11 @@ function getEvidenceActivityDashboard(inspections: InspectionRecord[], role: Use
     };
     addReference(inspection.capturedImageUrl, { ...context, field: 'captured_image' });
     addReference(inspection.referenceImageUrl, { ...context, field: 'inspection_reference' });
+    for (const photo of inspection.photoSet?.photos ?? []) {
+      if (photo.id !== inspection.photoSet?.primaryPhotoId) {
+        addReference(photo.imageUrl, { ...context, field: 'additional_photo', photoId: photo.id, angle: photo.angle });
+      }
+    }
   }
   const referenceRows = db.prepare(`
     SELECT c.id, c.component_code, c.reference_image_url, e.serial_number
@@ -1288,14 +1302,74 @@ app.get('/api/inspections', requireAuth(), (_req, res) => {
   res.json(getAllInspections());
 });
 
-app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), (req: AuthedRequest, res) => {
+const ARCHIVE_ANGLES = new Set(['Overview', 'Leading edge', 'Trailing edge', 'Tip', 'Root', 'Pressure side', 'Suction side', 'Other']);
+const ARCHIVE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const sha256 = (value: Buffer | string) => crypto.createHash('sha256').update(value).digest('hex');
+
+function archiveImage(raw: unknown, local: boolean) {
+  if (typeof raw !== 'string') throw new Error('Missing photo image.');
+  let buffer: Buffer;
+  let declared: string | undefined;
+  if (local) {
+    let filename: string;
+    if (/^\/api\/uploads\/[a-f0-9-]+\.(jpg|jpeg|png|webp)$/.test(raw)) {
+      filename = path.join(UPLOADS_DIR, raw.slice('/api/uploads/'.length));
+    } else if (/^\/src\/assets\/images\/[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(raw)) {
+      const relative = raw.slice(1);
+      filename = path.resolve(process.cwd(), process.env.NODE_ENV === 'production' ? 'dist' : '.', relative);
+    } else throw new Error('Invalid local image path.');
+    const stat = fs.lstatSync(filename);
+    if (!stat.isFile() || stat.size > MAX_IMAGE_BYTES || stat.size === 0) throw new Error('Local image is unavailable or exceeds the image limit.');
+    buffer = fs.readFileSync(filename);
+  } else {
+    const match = raw.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!match || match[2].length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 || match[2].length % 4 !== 0) throw new Error('Invalid or oversized photo payload.');
+    declared = match[1];
+    buffer = Buffer.from(match[2], 'base64');
+    if (buffer.toString('base64') !== match[2]) throw new Error('Non-canonical base64 photo.');
+  }
+  const header = inspectImageBytes(buffer);
+  if (declared && declared !== header.mimeType) throw new Error('Photo signature does not match declared MIME.');
+  return { buffer, header, sha256: sha256(buffer) };
+}
+
+function snapshotPhoto(image: ReturnType<typeof archiveImage>, written: string[]) {
+  const ext = image.header.mimeType === 'image/jpeg' ? 'jpg' : image.header.mimeType === 'image/png' ? 'png' : 'webp';
+  const filename = crypto.randomUUID() + '.' + ext;
+  const target = path.join(UPLOADS_DIR, filename);
+  const fd = fs.openSync(target, 'wx');
+  written.push(target);
+  try { fs.writeFileSync(fd, image.buffer); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  return '/api/uploads/' + filename;
+}
+
+function matchingDimensions(quality: { width: number; height: number }, image: ReturnType<typeof archiveImage>) {
+  const { width, height } = image.header;
+  return (quality.width === width && quality.height === height) || (quality.width === height && quality.height === width);
+}
+
+app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), express.json({ limit: '60mb' }), (req: AuthedRequest, res) => {
   const engineId = Number(req.body?.engineId);
   const componentId = Number(req.body?.componentId);
   const serialNumber = String(req.body?.serialNumber ?? '').trim().toUpperCase();
   const bladeIndex = Number(req.body?.bladeIndex ?? 1);
   const inspectionType = String(req.body?.inspectionType ?? '').trim();
-  const referenceImageUrl = String(req.body?.referenceImageUrl ?? '').trim();
-  const capturedImageUrl = String(req.body?.capturedImageUrl ?? '').trim();
+  let referenceImageUrl = String(req.body?.referenceImageUrl ?? '').trim();
+  let capturedImageUrl = String(req.body?.capturedImageUrl ?? '').trim();
+  const photoSet = req.body?.photoSet;
+  const submissionId = req.body?.submissionId;
+  const primaryPhotoId = req.body?.primaryPhotoId;
+  const history = req.body?.captureHistory;
+  const owner = req.authUser!.username;
+  if (!Array.isArray(photoSet) || photoSet.length < 1 || photoSet.length > 8 || typeof submissionId !== 'string' || !ARCHIVE_UUID.test(submissionId) || typeof primaryPhotoId !== 'string') {
+    res.status(400).json({ error: 'A complete photo set with a primary view and submission ID is required.' }); return;
+  }
+  const requestHash = sha256(JSON.stringify(req.body));
+  const previous = db.prepare('SELECT inspection_id, submitted_by, request_hash FROM inspection_photo_sets WHERE submission_id=?').get(submissionId) as { inspection_id: number; submitted_by: string; request_hash: string } | undefined;
+  if (previous) {
+    if (previous.submitted_by !== owner || previous.request_hash !== requestHash) { res.status(409).json({ error: 'Submission ID is already linked to different evidence.' }); return; }
+    res.json(getAllInspections().find((item) => item.id === previous.inspection_id)); return;
+  }
   const metadata = req.body?.metadata;
   const qualityMetrics = req.body?.qualityMetrics;
   const diffAnalysis = req.body?.diffAnalysis;
@@ -1306,10 +1380,9 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     return;
   }
   if (
-    (!referenceImageUrl.startsWith('/src/assets/images/') && !referenceImageUrl.startsWith('/api/uploads/')) ||
-    (!capturedImageUrl.startsWith('/src/assets/images/') && !capturedImageUrl.startsWith('/api/uploads/'))
+    (!referenceImageUrl.startsWith('/src/assets/images/') && !referenceImageUrl.startsWith('/api/uploads/'))
   ) {
-    res.status(400).json({ error: 'Reference and captured images must be locally hosted evidence paths.' });
+    res.status(400).json({ error: 'Reference image must be a locally hosted evidence path.' });
     return;
   }
   if (!metadata || !qualityMetrics || !diffAnalysis || !geometryDeviation) {
@@ -1328,7 +1401,38 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     res.status(400).json({ error: 'Failed quality assessment: retake or replace the affected image before saving.' });
     return;
   }
-  const hasWarning = qualityMetrics.overallStatus === 'warning' || referenceQuality.overallStatus === 'warning';
+  let hasWarning = qualityMetrics.overallStatus === 'warning' || referenceQuality.overallStatus === 'warning';
+  let reference: ReturnType<typeof archiveImage>;
+  const prepared: Array<{ info: Omit<ArchivedInspectionPhoto, 'imageUrl'>; image: ReturnType<typeof archiveImage> }> = [];
+  try {
+    reference = archiveImage(referenceImageUrl, true);
+    if (!matchingDimensions(referenceQuality, reference)) throw new Error('Reference dimensions do not match assessed quality.');
+    if (!Array.isArray(history) || history.length > 50 || history.some((e: any) => !e || typeof e.id !== 'string' || !ARCHIVE_UUID.test(e.id) || typeof e.time !== 'string' || !Number.isFinite(Date.parse(e.time)) || typeof e.text !== 'string' || e.text.length > 500)) throw new Error('Invalid capture history.');
+    const ids = new Set<string>();
+    let bytes = 0;
+    for (const photo of photoSet) {
+      if (!photo || typeof photo.id !== 'string' || !ARCHIVE_UUID.test(photo.id) || ids.has(photo.id) || !ARCHIVE_ANGLES.has(photo.angle) ||
+          !['sample', 'upload', 'webcam'].includes(photo.source) || typeof photo.capturedAt !== 'string' || !Number.isFinite(Date.parse(photo.capturedAt)) ||
+          !Number.isSafeInteger(photo.revision) || photo.revision < 0 || !Number.isSafeInteger(photo.retakes) || photo.retakes < 0 ||
+          !isConsistentQualityAssessment(photo.quality) || photo.quality.overallStatus === 'fail') throw new Error('Every photo must have valid capture metadata and a passing or acknowledged warning quality assessment.');
+      ids.add(photo.id);
+      const calibration = photo.source === 'sample';
+      if (calibration !== (metadata.captureSource === 'calibration_sample')) throw new Error('Calibration and physical photos cannot be mixed.');
+      if (calibration && (typeof photo.sampleUrl !== 'string' || !Object.values(LOCAL_BLADE_ASSETS).some((url) => url === photo.sampleUrl))) throw new Error('Calibration samples must be bundled local images.');
+      const image = archiveImage(calibration ? photo.sampleUrl : photo.dataUrl, calibration);
+      bytes += image.buffer.length;
+      if (bytes > 40 * 1024 * 1024) throw new Error('Photo set exceeds 40 MiB.');
+      if (!matchingDimensions(photo.quality, image)) throw new Error('Photo dimensions do not match assessed quality.');
+      if (photo.id === primaryPhotoId && (JSON.stringify(photo.quality) !== JSON.stringify(qualityMetrics) || (calibration ? 'calibration_sample' : photo.source) !== metadata.captureSource)) throw new Error('Primary photo quality or capture source does not match inspection.');
+      const captureMetadata = photo.captureMetadata ?? {};
+      if (typeof captureMetadata !== 'object' || Array.isArray(captureMetadata) || JSON.stringify(captureMetadata).length > 8000) throw new Error('Invalid photo capture metadata.');
+      hasWarning ||= photo.quality.overallStatus === 'warning';
+      prepared.push({ image, info: { id: photo.id, angle: photo.angle, source: photo.source, capturedAt: photo.capturedAt, revision: photo.revision, retakes: photo.retakes, quality: photo.quality, sha256: image.sha256, byteLength: image.buffer.length, captureMetadata } });
+    }
+    if (!ids.has(primaryPhotoId)) throw new Error('Primary photo is missing from the photo set.');
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid evidence set.' }); return;
+  }
   const warningReason = typeof metadata.qualityWarningReason === 'string' ? metadata.qualityWarningReason.trim() : '';
   if (hasWarning && (metadata.qualityWarningAcknowledged !== true || warningReason.length < 5 || warningReason.length > 1000)) {
     res.status(400).json({ error: 'A visual-check acknowledgement and reason are required for quality warnings.' });
@@ -1355,6 +1459,15 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   const recordCode = `INS-4BRD-${1001 + countRow.count}`;
   const now = new Date().toISOString();
 
+  const written: string[] = [];
+  let id: number;
+  try {
+    const referenceSourceUrl = referenceImageUrl;
+    referenceImageUrl = snapshotPhoto(reference!, written);
+    const photos = prepared.map(({ info, image }) => ({ ...info, imageUrl: snapshotPhoto(image, written) }));
+    capturedImageUrl = photos.find((photo) => photo.id === primaryPhotoId)!.imageUrl;
+    const manifest: InspectionPhotoSet = { primaryPhotoId, photos, history: history.map((e: any) => ({ id: e.id, time: e.time, text: e.text })), referenceSourceUrl, referenceSha256: reference!.sha256, referenceBytes: reference!.buffer.length, archivedAt: now };
+    id = db.transaction(() => {
   const result = db
     .prepare(
       `
@@ -1387,6 +1500,7 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     );
 
   const id = Number(result.lastInsertRowid);
+  db.prepare('INSERT INTO inspection_photo_sets (inspection_id, submission_id, submitted_by, request_hash, manifest_json) VALUES (?, ?, ?, ?, ?)').run(id, submissionId, owner, requestHash, JSON.stringify(manifest));
   // Update component status to reflect new findings or active inspection
   const nextComponentStatus = indicationsCount > 0 ? 'indications_flagged' : 'in_progress';
   db.prepare('UPDATE components SET status = ? WHERE id = ?').run(nextComponentStatus, componentId);
@@ -1396,9 +1510,16 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     'INSPECTION_RECORDED',
     'inspection',
     recordCode,
-    `Recorded ${inspectionType} for ${serialNumber} (Blade #${clampedBladeIndex}, ${indicationsCount} indications).`
+    `Recorded ${inspectionType} for ${serialNumber} (Blade #${clampedBladeIndex}, ${photos.length} archived views, ${indicationsCount} indications).`
   );
 
+      return id;
+    })();
+  } catch (error) {
+    for (const file of written) { try { fs.unlinkSync(file); } catch { /* orphan inventory reports leftover files */ } }
+    console.error('Evidence archive failed:', error);
+    res.status(500).json({ error: 'The complete photo set could not be archived. No inspection was committed.' }); return;
+  }
   const created = getAllInspections().find((i) => i.id === id);
   res.status(201).json(created);
 });

@@ -251,7 +251,7 @@ const EVIDENCE_STATUS_LABELS: Record<EvidenceFileStatus, string> = {
   invalid: 'Invalid reference', not_served: 'Source only — not in served build', unknown: 'Unable to verify',
 };
 const EVIDENCE_FIELDS: Record<EvidenceIssue['field'], string> = {
-  captured_image: 'Captured image', inspection_reference: 'Inspection reference', component_reference: 'Component baseline',
+  captured_image: 'Captured image', inspection_reference: 'Inspection reference', component_reference: 'Component baseline', additional_photo: 'Additional photo',
 };
 
 function EvidenceActivityMonitor({ evidence, onNavigate }: {
@@ -327,10 +327,10 @@ function EvidenceActivityMonitor({ evidence, onNavigate }: {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-[#223047] bg-[#0b1220] text-slate-400"><tr>{['Record / component', 'Engine', 'Reference', 'File status', 'Action'].map((label) => <th key={label} scope="col" className="whitespace-nowrap px-4 py-2 font-medium">{label}</th>)}</tr></thead>
             <tbody className="divide-y divide-[#1b293f]">
-              {issuePage.map((issue) => <tr key={`${issue.inspectionId ?? 'component'}-${issue.componentId}-${issue.field}`}>
+              {issuePage.map((issue) => <tr key={`${issue.inspectionId ?? 'component'}-${issue.componentId}-${issue.field}-${issue.photoId ?? ''}`}>
                 <td className="px-4 py-3"><div className="font-mono font-semibold text-slate-100">{issue.recordCode}</div><div className="text-slate-400">{issue.componentCode}</div></td>
                 <td className="px-4 py-3 font-mono text-slate-300">{issue.engineSerial}</td>
-                <td className="px-4 py-3 text-slate-300">{EVIDENCE_FIELDS[issue.field]}</td>
+                <td className="px-4 py-3 text-slate-300">{EVIDENCE_FIELDS[issue.field]}{issue.angle ? ' · ' + issue.angle : ''}</td>
                 <td className="px-4 py-3 text-amber-300">{EVIDENCE_STATUS_LABELS[issue.status]}</td>
                 <td className="whitespace-nowrap px-4 py-3"><button type="button" onClick={() => issue.inspectionId === null ? onNavigate('engine-explorer', { componentId: issue.componentId }) : onNavigate('evidence-explorer', { inspectionId: issue.inspectionId })} className="text-sky-400 hover:text-sky-300">{issue.inspectionId === null ? 'Open component' : 'Open evidence'}</button></td>
               </tr>)}

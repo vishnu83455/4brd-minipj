@@ -96,6 +96,14 @@ export function initializeDatabase(): void {
       FOREIGN KEY (component_id) REFERENCES components(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS inspection_photo_sets (
+      inspection_id INTEGER PRIMARY KEY REFERENCES inspections(id) ON DELETE RESTRICT,
+      submission_id TEXT NOT NULL UNIQUE,
+      submitted_by TEXT NOT NULL,
+      request_hash TEXT NOT NULL,
+      manifest_json TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS maintenance_orders (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       component_id INTEGER NOT NULL REFERENCES components(id) ON DELETE RESTRICT,

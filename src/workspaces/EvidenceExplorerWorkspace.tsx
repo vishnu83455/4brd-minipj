@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Eye, FileText, ScanEye, Search } from 'lucide-react';
+import { ArchivedPhotoSet } from '../components/ArchivedPhotoSet';
 import { ImageQualityCard } from '../components/ImageQualityCard';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 import type { EvidenceIssue, InspectionRecord, InspectionStatus, RecordedCaptureSource } from '../types';
@@ -236,7 +237,7 @@ export function EvidenceExplorerWorkspace({
                 <EvidenceImage key={activeRecord.id + ':reference:' + activeRecord.referenceImageUrl} url={activeRecord.referenceImageUrl} label={`Reference for ${activeRecord.recordCode}`} />
               </div>
               {evidenceIssues.filter((issue) => issue.inspectionId === activeRecord.id).map((issue) => (
-                <p key={issue.field} role="status" className="border border-amber-500/30 bg-amber-950/20 p-2 text-amber-300">{issue.field === 'captured_image' ? 'Captured image' : 'Reference image'}: {issue.status.replace(/_/g, ' ')} at last dashboard check.</p>
+                <p key={`${issue.field}-${issue.photoId ?? ''}`} role="status" className="border border-amber-500/30 bg-amber-950/20 p-2 text-amber-300">{issue.field === 'captured_image' ? 'Captured image' : issue.field === 'additional_photo' ? `Additional photo (${issue.angle ?? 'view'})` : 'Reference image'}: {issue.status.replace(/_/g, ' ')} at last dashboard check.</p>
               ))}
               <p className="text-[11px] text-slate-400">Recorded capture source does not establish image authenticity or physical inspection provenance.</p>
 
@@ -265,6 +266,7 @@ export function EvidenceExplorerWorkspace({
                 </div>
               </div>
 
+              <ArchivedPhotoSet key={activeRecord.id} photoSet={activeRecord.photoSet} />
               <details className="space-y-2 border border-[#223047] bg-[#0b1220] p-3 text-xs">
                 <summary className="cursor-pointer font-medium text-slate-200">Recorded image quality details</summary>
                 <ImageQualityCard title="Captured image quality" quality={activeRecord.qualityMetrics} />

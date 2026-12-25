@@ -158,7 +158,32 @@ export interface InspectionMetadata {
   qualityWarningReason?: string;
 }
 
+export interface ArchivedInspectionPhoto {
+  id: string;
+  angle: string;
+  source: 'sample' | 'upload' | 'webcam';
+  imageUrl: string;
+  capturedAt: string;
+  revision: number;
+  retakes: number;
+  quality: ImageQualityMetrics;
+  sha256: string;
+  byteLength: number;
+  captureMetadata: Record<string, unknown>;
+}
+
+export interface InspectionPhotoSet {
+  primaryPhotoId: string;
+  photos: ArchivedInspectionPhoto[];
+  history: Array<{ id: string; time: string; text: string }>;
+  referenceSourceUrl: string;
+  referenceSha256: string;
+  referenceBytes: number;
+  archivedAt: string;
+}
+
 export interface InspectionRecord {
+  photoSet?: InspectionPhotoSet | null;
   bladeId?: number | null;
   id: number;
   recordCode: string;
@@ -321,7 +346,9 @@ export interface EvidenceIssue {
   recordCode: string;
   engineSerial: string;
   componentCode: string;
-  field: 'captured_image' | 'inspection_reference' | 'component_reference';
+  field: 'captured_image' | 'inspection_reference' | 'component_reference' | 'additional_photo';
+  photoId?: string;
+  angle?: string;
   status: Exclude<EvidenceFileStatus, 'present'>;
 }
 

@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { CheckCircle2, ClipboardCheck, ShieldAlert } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { ArchivedPhotoSet } from '../components/ArchivedPhotoSet';
 import { ImageQualityCard } from '../components/ImageQualityCard';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 import type { AuthUser, InspectionRecord, InspectionStatus } from '../types';
@@ -257,6 +258,7 @@ export function InspectorReviewWorkspace({
                 </div>
               </div>
 
+              <ArchivedPhotoSet key={activeRecord.id} photoSet={activeRecord.photoSet} />
               <details className="space-y-2 border border-[#223047] bg-[#0b1220] p-3 text-xs">
                 <summary className="cursor-pointer font-medium text-slate-200">Recorded image quality details</summary>
                 <ImageQualityCard title="Captured image quality" quality={activeRecord.qualityMetrics} />

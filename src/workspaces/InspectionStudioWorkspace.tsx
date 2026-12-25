@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -101,7 +101,6 @@ export function InspectionStudioWorkspace({
   const primary = session.primary;
   const capturedImageSrc = primary?.src ?? '';
   const capturedSource = primary?.source ?? null;
-  const capturedIsDataUrl = capturedSource === 'webcam' || capturedSource === 'upload';
   const capturedFrameInfo = primary?.frameInfo ?? null;
   const defectProfile: DefectProfileType = primary?.defectProfile ?? 'nominal';
   const primaryKey = primary ? primary.id + ':' + primary.revision : '';
@@ -130,16 +129,19 @@ export function InspectionStudioWorkspace({
     result: Comparison | null; error: string | null; pending: boolean;
   } | null>(null);
   const [analysisRevision, setAnalysisRevision] = useState(0);
-  const [warningAcknowledgement, setWarningAcknowledgement] = useState<{ result: Comparison; reason: string } | null>(null);
+  const [warningAcknowledgement, setWarningAcknowledgement] = useState<{ result: Comparison; signature: string; reason: string } | null>(null);
   const currentAnalysis = analysis && analysis.reference === referenceImageUrl &&
     analysis.capture === capturedImageSrc && analysis.photoKey === primaryKey && analysis.revision === analysisRevision ? analysis : null;
   const result = currentAnalysis?.result ?? null;
   const qualityMetrics = result?.quality ?? null;
   const referenceQuality = result?.referenceQuality ?? null;
   const qualityFailed = qualityMetrics?.overallStatus === 'fail' || referenceQuality?.overallStatus === 'fail';
-  const qualityWarned = qualityMetrics?.overallStatus === 'warning' || referenceQuality?.overallStatus === 'warning';
-  const warningReason = result && warningAcknowledgement?.result === result ? warningAcknowledgement.reason : '';
-  const qualityAccepted = !!result && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
+  const otherPhotos = session.photos.filter((photo) => photo.id !== primary?.id);
+  const allPhotosReady = session.photos.length > 0 && session.photos.every((photo) => !!photo.quality && !photo.qualityError && photo.quality.overallStatus !== 'fail');
+  const sessionSignature = JSON.stringify(session.photos.map((photo) => [photo.id, photo.revision, photo.angle, photo.quality]));
+  const qualityWarned = qualityMetrics?.overallStatus === 'warning' || referenceQuality?.overallStatus === 'warning' || otherPhotos.some((photo) => photo.quality?.overallStatus === 'warning');
+  const warningReason = result && warningAcknowledgement?.result === result && warningAcknowledgement.signature === sessionSignature ? warningAcknowledgement.reason : '';
+  const qualityAccepted = !!result && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
   const diffAnalysis = result && !qualityFailed ? result.diff : null;
   const analyzing = Boolean(referenceImageUrl && capturedImageSrc && (!currentAnalysis || currentAnalysis.pending));
   const analysisError = currentAnalysis?.error ?? null;
@@ -148,6 +150,7 @@ export function InspectionStudioWorkspace({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedRecord, setSavedRecord] = useState<InspectionRecord | null>(null);
+  const archiveAttempt = useRef<{ key: string; submissionId: string; geometry: ReturnType<typeof generateBladePointCloudComparison>['summary'] } | null>(null);
 
   useEffect(() => { setSavedRecord(null); setSaveError(null); }, [sessionScope]);
 
@@ -181,7 +184,7 @@ export function InspectionStudioWorkspace({
   }, [referenceImageUrl, capturedImageSrc, primaryKey, analysisRevision]);
 
   const handleCaptureFromWebcam = () => {
-    if (!webcamActive || saving || uploadBusy) return;
+    if (!webcamActive || saving || uploadBusy || savedRecord) return;
     try {
       const { dataUrl, ...frameInfo } = camera.captureFrame();
       if (session.acquire({ src: dataUrl, source: 'webcam', encodedBytes: frameInfo.encodedBytes, capturedAt: frameInfo.capturedAt, frameInfo, defectProfile: 'nominal' })) {
@@ -193,6 +196,7 @@ export function InspectionStudioWorkspace({
   };
 
   const handleValidatedUpload = ({ dataUrl, ...fileInfo }: ValidatedLocalImage) => {
+    if (saving || savedRecord) return;
     if (session.acquire({ src: dataUrl, source: 'upload', encodedBytes: fileInfo.encodedBytes, capturedAt: fileInfo.selectedAt, uploadInfo: fileInfo, defectProfile: 'nominal' })) {
       setSavedRecord(null); setSaveError(null);
     }
@@ -211,6 +215,7 @@ export function InspectionStudioWorkspace({
 
   const handleSaveEvidence = async () => {
     setSaveError(null);
+    if (saving || savedRecord) return;
     if (uploadBusy) {
       setSaveError('Wait for image validation to finish before saving.');
       return;
@@ -235,8 +240,8 @@ export function InspectionStudioWorkspace({
       setSaveError('Acquire a primary image and finish or cancel any pending retake before saving.');
       return;
     }
-    if (session.photos.length !== 1) {
-      setSaveError('Multi-view evidence archiving is pending integration. Only a single-view photo set can be saved at this stage.');
+    if (!allPhotosReady) {
+      setSaveError('Every photo must finish quality screening and pass or have an acknowledged warning. Retake failed views.');
       return;
     }
     if (qualityFailed) { setSaveError('Image quality failed. Retake or replace the affected image before saving.'); return; }
@@ -248,24 +253,17 @@ export function InspectionStudioWorkspace({
 
     setSaving(true);
     try {
-      let persistedCapturedUrl = capturedImageSrc;
-      if (capturedIsDataUrl) {
-        const uploadRes = await apiRequest<{ url: string }>('/api/uploads', {
-          method: 'POST',
-          token: authToken,
-          body: { dataUrl: capturedImageSrc },
-        });
-        persistedCapturedUrl = uploadRes.url;
-      }
-
       const inferredProfile: DefectProfileType =
         diffAnalysis.indications.length > 0
           ? defectProfile === 'nominal'
             ? 'leading_edge_nick'
             : defectProfile
           : 'nominal';
-      const { summary: geomSummary } = generateBladePointCloudComparison(inferredProfile, 0.15);
-
+      const key = JSON.stringify([sessionScope, sessionSignature, session.events, primary.id, referenceImageUrl, inspectionType, shift, lightingCondition, magnification, cameraStationId, workOrderRef, technicianNotes, warningReason, qualityMetrics, referenceQuality, diffAnalysis]);
+      if (archiveAttempt.current?.key !== key) {
+        archiveAttempt.current = { key, submissionId: crypto.randomUUID(), geometry: generateBladePointCloudComparison(inferredProfile, 0.15).summary };
+      }
+      const attempt = archiveAttempt.current!;
       const created = await apiRequest<InspectionRecord>('/api/inspections', {
         method: 'POST',
         token: authToken,
@@ -277,7 +275,16 @@ export function InspectionStudioWorkspace({
           bladeIndex,
           inspectionType,
           referenceImageUrl,
-          capturedImageUrl: persistedCapturedUrl,
+          submissionId: attempt.submissionId,
+          primaryPhotoId: primary.id,
+          captureHistory: session.events,
+          photoSet: session.photos.map((photo) => ({
+            id: photo.id, angle: photo.angle, source: photo.source, capturedAt: photo.capturedAt,
+            revision: photo.revision, retakes: photo.retakes,
+            quality: photo.id === primary.id ? qualityMetrics : photo.quality,
+            ...(photo.source === 'sample' ? { sampleUrl: photo.src } : { dataUrl: photo.src }),
+            captureMetadata: { frameInfo: photo.frameInfo, uploadInfo: photo.uploadInfo, sampleLabel: photo.sampleLabel },
+          })),
           metadata: {
             shift,
             lightingCondition,
@@ -297,11 +304,12 @@ export function InspectionStudioWorkspace({
           },
           qualityMetrics,
           diffAnalysis,
-          geometryDeviation: geomSummary,
+          geometryDeviation: attempt.geometry,
         },
       });
 
       setSavedRecord(created);
+      camera.stop();
       onInspectionSaved(created);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Failed to persist inspection evidence.');
@@ -567,6 +575,7 @@ export function InspectionStudioWorkspace({
                     {!webcamActive && !webcamStarting ? (
                       <button
                         type="button"
+                        disabled={saving || !!savedRecord}
                         onClick={() => { setCaptureError(null); void camera.start(); }}
                         className="flex items-center gap-1.5 border border-sky-500 bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
                       >
@@ -578,7 +587,7 @@ export function InspectionStudioWorkspace({
                         <button
                           type="button"
                           onClick={handleCaptureFromWebcam}
-                          disabled={!webcamActive || !camera.frameReady || saving || uploadBusy}
+                          disabled={!webcamActive || !camera.frameReady || saving || uploadBusy || !!savedRecord}
                           className="flex items-center gap-1.5 border border-emerald-500 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                         >
                           <Camera className="h-3.5 w-3.5" />
@@ -596,7 +605,7 @@ export function InspectionStudioWorkspace({
                     )}
                   </div>
                 </div>
-                <LocalCameraDeviceSelector camera={camera} disabled={saving} />
+                <LocalCameraDeviceSelector camera={camera} disabled={saving || !!savedRecord} />
                 {captureError && <p role="alert" className="text-xs text-amber-300">{captureError}</p>}
                 <LocalCameraPreview camera={camera} />
               </div>
@@ -608,7 +617,7 @@ export function InspectionStudioWorkspace({
                 label={session.retake ? 'Replace selected view' : 'Add local inspection photograph'}
                 currentFile={session.retake?.uploadInfo ?? null}
                 hasExistingImage={Boolean(session.retake)}
-                disabled={saving}
+                disabled={saving || !!savedRecord}
                 onImage={handleValidatedUpload}
                 onBusyChange={setUploadBusy}
               />
@@ -626,7 +635,7 @@ export function InspectionStudioWorkspace({
                       <button
                         key={sample.id}
                         type="button"
-                        disabled={saving || uploadBusy}
+                        disabled={saving || uploadBusy || !!savedRecord}
                         onClick={() => {
                           if (session.acquire({ src: sample.imageUrl, source: 'sample', encodedBytes: 0, capturedAt: new Date().toISOString(), defectProfile: sample.defectProfile, sampleLabel: sample.label })) {
                             setSavedRecord(null); setSaveError(null);
@@ -648,7 +657,7 @@ export function InspectionStudioWorkspace({
           </div>
 
           <div className="border-b border-[#223047] p-4">
-            <CaptureSessionGallery session={session} disabled={saving || uploadBusy}
+            <CaptureSessionGallery session={session} disabled={saving || uploadBusy || !!savedRecord}
               onRetake={(photo) => { if (photo.source !== 'webcam') camera.stop(); setCaptureMode(photo.source); setCaptureError(null); }}
               onPrimaryChanged={() => { setSavedRecord(null); setSaveError(null); }}
               onClear={() => { setSavedRecord(null); setSaveError(null); }} />
@@ -780,7 +789,7 @@ export function InspectionStudioWorkspace({
               {!qualityFailed && qualityWarned && result && (
                 <label className="block space-y-1 border border-amber-500/40 bg-amber-950/20 p-3 text-amber-200">
                   Quality warning: record why continuing is appropriate after visually checking both images.
-                  <textarea rows={3} maxLength={1000} value={warningReason} onChange={(event) => setWarningAcknowledgement({ result, reason: event.target.value })} placeholder="Verified visible detail; explain remaining warning…" className="block w-full border border-[#223047] bg-[#080d16] p-2 text-slate-100" />
+                  <textarea rows={3} maxLength={1000} value={warningReason} onChange={(event) => setWarningAcknowledgement({ result, signature: sessionSignature, reason: event.target.value })} placeholder="Verified visible detail; explain remaining warning…" className="block w-full border border-[#223047] bg-[#080d16] p-2 text-slate-100" />
                 </label>
               )}
 
@@ -845,7 +854,7 @@ export function InspectionStudioWorkspace({
             <div className="mt-3 space-y-2 border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-200">
               <div className="flex items-center gap-1.5 font-semibold">
                 <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                Evidence Archived: {savedRecord.recordCode}
+                Evidence Archived: {savedRecord.recordCode} · {savedRecord.photoSet?.photos.length ?? 1} views
               </div>
               <button
                 type="button"
@@ -854,22 +863,23 @@ export function InspectionStudioWorkspace({
               >
                 Inspect in Difference Explorer
               </button>
+              <button type="button" onClick={() => { session.clear(); setSavedRecord(null); setSaveError(null); archiveAttempt.current = null; }} className="w-full border border-[#354663] px-2.5 py-1.5 text-slate-200">Start a new photo set</button>
             </div>
           )}
 
           <div className="mt-auto pt-4">
-            {session.photos.length > 1 && <p className="mb-2 text-xs text-amber-300">Multi-view archiving is not connected yet. The full photo set remains in this session; saving is disabled until integration in the next phase.</p>}
+            {session.photos.length > 0 && !allPhotosReady && <p className="mb-2 text-xs text-amber-300">Finish quality screening for every view and replace failed photos before archiving.</p>}
             <button
               type="button"
               onClick={handleSaveEvidence}
-              disabled={saving || analyzing || uploadBusy || !!session.retake || session.photos.length !== 1 || !qualityAccepted}
+              disabled={saving || analyzing || uploadBusy || !!session.retake || !!savedRecord || !qualityAccepted}
               className="flex w-full items-center justify-center gap-2 border border-sky-500 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
               {saving
                 ? 'Archiving to Local SQLite...'
                 : authUser
-                  ? 'Save Inspection Evidence'
+                  ? savedRecord ? 'Photo Set Archived' : 'Archive Complete Photo Set'
                   : 'Sign In to Save Evidence'}
             </button>
           </div>
