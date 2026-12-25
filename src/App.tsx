@@ -216,6 +216,8 @@ export default function App() {
     }
     if (context?.inspectionId !== undefined) {
       setFocusedInspectionId(context.inspectionId);
+    } else if (workspace === 'inspector-review') {
+      setFocusedInspectionId(null);
     }
     setActiveWorkspace(workspace);
     setMobileMenuOpen(false);
@@ -409,6 +411,7 @@ export default function App() {
 
           {activeWorkspace === 'inspector-review' && (
             <InspectorReviewWorkspace
+              key={focusedInspectionId ?? 'default'}
               inspections={inspections}
               selectedInspectionId={focusedInspectionId}
               authToken={authToken}
