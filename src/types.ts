@@ -133,7 +133,25 @@ export interface ImagePreprocessingSummary {
   noiseReduction: 'edge-preserving-luma';
 }
 
+export interface ImageRegistrationSummary {
+  profile: 'rigid-v1';
+  status: 'accepted' | 'retake';
+  /** Inverse sampling transform: reference coordinates to capture coordinates. */
+  shiftX: number;
+  shiftY: number;
+  rotationDegrees: number;
+  matchScore: number;
+  uniquenessGap: number;
+  matchedFeaturePercent: number;
+  featureCount: number;
+  occupiedFeatureCells: number;
+  overlapPercent: number;
+  validPixelCount: number;
+  reasons: string[];
+}
+
 export interface DifferenceAnalysisResult {
+  alignment?: ImageRegistrationSummary;
   preprocessing?: ImagePreprocessingSummary;
   ssimScore: number;
   meanAbsDiff: number;

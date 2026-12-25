@@ -142,7 +142,7 @@ export function InspectionStudioWorkspace({
   const sessionSignature = JSON.stringify(session.photos.map((photo) => [photo.id, photo.revision, photo.angle, photo.quality]));
   const qualityWarned = qualityMetrics?.overallStatus === 'warning' || referenceQuality?.overallStatus === 'warning' || otherPhotos.some((photo) => photo.quality?.overallStatus === 'warning');
   const warningReason = result && warningAcknowledgement?.result === result && warningAcknowledgement.signature === sessionSignature ? warningAcknowledgement.reason : '';
-  const qualityAccepted = !!result && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
+  const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
   const diffAnalysis = result && !qualityFailed ? result.diff : null;
   const analyzing = Boolean(referenceImageUrl && capturedImageSrc && (!currentAnalysis || currentAnalysis.pending));
   const analysisError = currentAnalysis?.error ?? null;
@@ -248,7 +248,7 @@ export function InspectionStudioWorkspace({
     if (qualityFailed) { setSaveError('Image quality failed. Retake or replace the affected image before saving.'); return; }
     if (qualityWarned && warningReason.trim().length < 5) { setSaveError('Record a reason for continuing with the quality warning.'); return; }
     if (!qualityAccepted || !qualityMetrics || !referenceQuality || !diffAnalysis || analyzing) {
-      setSaveError('Wait for optical quality validation to finish before saving.');
+      setSaveError('Wait for quality screening and accepted image registration before saving.');
       return;
     }
 
@@ -789,12 +789,12 @@ export function InspectionStudioWorkspace({
               {qualityFailed && <p role="alert" className="border border-rose-500/40 bg-rose-950/20 p-3 text-rose-300">Comparison and normal evidence save are blocked until the failed image is retaken or replaced.</p>}
               {!qualityFailed && qualityWarned && result && (
                 <label className="block space-y-1 border border-amber-500/40 bg-amber-950/20 p-3 text-amber-200">
-                  Quality warning: record why continuing is appropriate after visually checking both images.
+                  Quality warning: record why continuing is appropriate after visually checking every affected view.
                   <textarea rows={3} maxLength={1000} value={warningReason} onChange={(event) => setWarningAcknowledgement({ result, signature: sessionSignature, reason: event.target.value })} placeholder="Verified visible detail; explain remaining warning…" className="block w-full border border-[#223047] bg-[#080d16] p-2 text-slate-100" />
                 </label>
               )}
 
-              {diffAnalysis?.preprocessing && result && <PreprocessingDetails diff={diffAnalysis} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} showBoxes={showOverlayBoxes} />}
+              {diffAnalysis?.preprocessing && result && <PreprocessingDetails diff={diffAnalysis} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes={showOverlayBoxes} />}
               {diffAnalysis && (
                 <div className="border border-[#223047] bg-[#0b1220] p-3">
                   <div className="flex items-center justify-between">

@@ -7,6 +7,7 @@ import {
 } from './cvAnalysis';
 import type { DifferenceAnalysisResult, ImageQualityMetrics } from '../types';
 import { prepareComparisonPair } from './imagePreprocessing';
+import { registerCapture, RegistrationError } from './imageRegistration';
 
 export interface LoadedImageBuffer {
   rgba: Uint8ClampedArray;
@@ -83,7 +84,8 @@ export async function runFullVisualComparison(
   capturedSrc: string,
   diffOptions?: DiffOptions,
   qualityThresholds: QualityThresholds = DEFAULT_QUALITY_THRESHOLDS,
-  profile: 'optical-preprocess-v1' | 'legacy-stretch' = 'optical-preprocess-v1'
+  profile: 'optical-preprocess-v1' | 'legacy-stretch' = 'optical-preprocess-v1',
+  alignmentProfile: 'rigid-v1' | 'legacy-translation' = 'rigid-v1'
 ): Promise<{
   quality: ImageQualityMetrics;
   referenceQuality: ImageQualityMetrics;
@@ -91,6 +93,7 @@ export async function runFullVisualComparison(
   heatmapDataUrl: string;
   preparedReferenceUrl?: string;
   preparedCaptureUrl?: string;
+  alignedCaptureUrl?: string;
 }> {
   const [reference, captured] = await Promise.all([loadLocalImage(referenceSrc), loadLocalImage(capturedSrc)]);
   const referenceQuality = qualityOfImage(reference, qualityThresholds);
@@ -100,12 +103,15 @@ export async function runFullVisualComparison(
   const refBuf = prepared?.reference ?? imageToBuffer(reference, 320, 240);
   const capBuf = prepared?.capture ?? imageToBuffer(captured, 320, 240);
 
+  const registration = prepared && alignmentProfile === 'rigid-v1' ? registerCapture(refBuf.rgba, capBuf.rgba, prepared.summary) : undefined;
+  if (registration && registration.summary.status !== 'accepted') throw new RegistrationError(registration.summary);
   const { analysis, heatmapRgba } = compareImageBuffers(
     refBuf.rgba,
     capBuf.rgba,
     capBuf.width,
     capBuf.height,
-    diffOptions
+    diffOptions,
+    registration
   );
 
   const heatmapDataUrl = rgbaBufferToDataUrl(heatmapRgba, capBuf.width, capBuf.height);
@@ -117,6 +123,7 @@ export async function runFullVisualComparison(
     heatmapDataUrl,
     preparedReferenceUrl: prepared ? rgbaBufferToDataUrl(refBuf.rgba, refBuf.width, refBuf.height) : undefined,
     preparedCaptureUrl: prepared ? rgbaBufferToDataUrl(capBuf.rgba, capBuf.width, capBuf.height) : undefined,
+    alignedCaptureUrl: registration ? rgbaBufferToDataUrl(registration.rgba, capBuf.width, capBuf.height) : undefined,
   };
 }
 

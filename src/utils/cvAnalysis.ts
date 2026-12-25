@@ -4,6 +4,7 @@ import type {
   ImageQualityMetrics,
   ImageQualityLimits,
 } from '../types';
+import type { RegisteredCapture } from './imageRegistration';
 
 export type QualityThresholds = ImageQualityLimits;
 
@@ -191,7 +192,8 @@ export function computeBlockSSIM(
   grayA: Float32Array,
   grayB: Float32Array,
   width: number,
-  height: number
+  height: number,
+  validMask?: Uint8Array
 ): number {
   const blockSize = 8;
   const c1 = (0.01 * 255) ** 2;
@@ -201,6 +203,11 @@ export function computeBlockSSIM(
 
   for (let by = 0; by + blockSize <= height; by += blockSize) {
     for (let bx = 0; bx + blockSize <= width; bx += blockSize) {
+      if (validMask) {
+        let complete = true;
+        for (let y=0; y<blockSize && complete; y++) for (let x=0; x<blockSize; x++) if (!validMask[(by+y)*width+bx+x]) { complete=false; break; }
+        if (!complete) continue;
+      }
       let meanA = 0;
       let meanB = 0;
       const n = blockSize * blockSize;
@@ -339,7 +346,8 @@ export function compareImageBuffers(
   capRgba: Uint8ClampedArray,
   width: number,
   height: number,
-  options: DiffOptions = {}
+  options: DiffOptions = {},
+  registration?: RegisteredCapture
 ): {
   analysis: DifferenceAnalysisResult;
   heatmapRgba: Uint8ClampedArray;
@@ -349,11 +357,32 @@ export function compareImageBuffers(
   const mmPerPixel = options.mmPerPixel ?? 0.14;
 
   const refGray = rgbaToGrayscale(refRgba, width, height);
-  const rawCapGray = rgbaToGrayscale(capRgba, width, height);
+  const workingCap = registration?.rgba ?? capRgba;
+  const rawCapGray = rgbaToGrayscale(workingCap, width, height);
   const total = width * height;
 
   // Step 1: Translational fixture registration alignment
-  const { dx: shiftX, dy: shiftY } = findBestTranslationalShift(refGray, rawCapGray, width, height, 10);
+  // A rigid-registered capture is already in reference coordinates. Never align twice.
+  const { dx: shiftX, dy: shiftY } = registration ? { dx: 0, dy: 0 } : findBestTranslationalShift(refGray, rawCapGray, width, height, 10);
+  const valid = registration?.validMask;
+  // Erode overlap by two pixels so gradient and local smoothing neighborhoods
+  // do not cross the unobserved boundary into padded or transparent pixels.
+  const usable = valid ? new Uint8Array(total) : undefined;
+  const rawUsable = valid ? new Uint8Array(total) : undefined;
+  let usableCount = 0;
+  if (valid && usable && rawUsable) {
+    for (let y=1; y<height-1; y++) for (let x=1; x<width-1; x++) {
+      let complete = true;
+      for (let dy=-1;dy<=1 && complete;dy++) for (let dx=-1;dx<=1;dx++) if (!valid[(y+dy)*width+x+dx]) { complete=false; break; }
+      if (complete) rawUsable[y*width+x]=1;
+    }
+    for (let y=2; y<height-2; y++) for (let x=2; x<width-2; x++) {
+      let complete = true;
+      for (let dy=-1;dy<=1 && complete;dy++) for (let dx=-1;dx<=1;dx++) if (!rawUsable[(y+dy)*width+x+dx]) { complete=false; break; }
+      if (complete) { usable[y*width+x]=1; usableCount++; }
+    }
+    if (!usableCount) throw new Error('No usable shared image area after registration.');
+  }
 
   const safeMinX = Math.max(2, -shiftX + 2);
   const safeMaxX = Math.min(width - 2, width - shiftX - 2);
@@ -367,6 +396,7 @@ export function compareImageBuffers(
   for (let y = safeMinY; y < safeMaxY; y++) {
     for (let x = safeMinX; x < safeMaxX; x++) {
       const refIdx = y * width + x;
+      if (valid && !valid[refIdx]) continue;
       const sx = x + shiftX;
       const sy = y + shiftY;
       sumRef += refGray[refIdx];
@@ -386,14 +416,14 @@ export function compareImageBuffers(
       const dst = y * width + x;
       const src = sy * width + sx;
       adjustedCapGray[dst] = Math.max(0, Math.min(255, rawCapGray[src] - clampedOffset));
-      alignedCapRgba[dst * 4] = capRgba[src * 4];
-      alignedCapRgba[dst * 4 + 1] = capRgba[src * 4 + 1];
-      alignedCapRgba[dst * 4 + 2] = capRgba[src * 4 + 2];
+      alignedCapRgba[dst * 4] = workingCap[src * 4];
+      alignedCapRgba[dst * 4 + 1] = workingCap[src * 4 + 1];
+      alignedCapRgba[dst * 4 + 2] = workingCap[src * 4 + 2];
       alignedCapRgba[dst * 4 + 3] = 255;
     }
   }
 
-  const ssimScore = computeBlockSSIM(refGray, adjustedCapGray, width, height);
+  const ssimScore = computeBlockSSIM(refGray, adjustedCapGray, width, height, usable);
   const refEdges = computeSobelMagnitude(refGray, width, height);
   const capEdges = computeSobelMagnitude(adjustedCapGray, width, height);
 
@@ -407,8 +437,9 @@ export function compareImageBuffers(
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
       const idx = i * 4;
+      if (rawUsable && !rawUsable[i]) continue;
       const edgeDiff = Math.abs(refEdges[i] - capEdges[i]);
-      edgeDiffSum += edgeDiff;
+      if (!usable || usable[i]) edgeDiffSum += edgeDiff;
 
       let minLumaDiff = Math.abs(refGray[i] - adjustedCapGray[i]);
       if (y > 0 && y < height - 1 && x > 0 && x < width - 1) {
@@ -429,8 +460,10 @@ export function compareImageBuffers(
       const combinedDelta = Math.min(255, minLumaDiff * 0.72 + chromaDiff * 0.16 + edgeDiff * 0.18);
 
       rawDeltaMap[i] = combinedDelta;
-      diffSum += combinedDelta;
-      if (combinedDelta > maxAbsDiff) maxAbsDiff = combinedDelta;
+      if (!usable || usable[i]) {
+        diffSum += combinedDelta;
+        if (combinedDelta > maxAbsDiff) maxAbsDiff = combinedDelta;
+      }
     }
   }
 
@@ -439,7 +472,7 @@ export function compareImageBuffers(
   const mask = new Uint8Array(total);
   const heatmapRgba = new Uint8ClampedArray(total * 4);
   let changedPixels = 0;
-  const borderPad = Math.min(10, Math.floor(Math.min(width, height) * 0.08));
+  const borderPad = registration ? 1 : Math.min(10, Math.floor(Math.min(width, height) * 0.08));
   const maskMinX = Math.max(borderPad, safeMinX);
   const maskMaxX = Math.min(width - borderPad, safeMaxX);
   const maskMinY = Math.max(borderPad, safeMinY);
@@ -448,6 +481,7 @@ export function compareImageBuffers(
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
+      if (usable && !usable[i]) { heatmapRgba[i*4+3] = 0; continue; }
       let val = rawDeltaMap[i];
       if (y > 0 && y < height - 1 && x > 0 && x < width - 1) {
         val =
@@ -464,7 +498,7 @@ export function compareImageBuffers(
       }
       deltaMap[i] = val;
 
-      const insideSafeZone =
+      const insideSafeZone = usable ? Boolean(usable[i]) :
         x >= maskMinX && x < maskMaxX && y >= maskMinY && y < maskMaxY;
       if (insideSafeZone && val >= diffThreshold) {
         mask[i] = 1;
@@ -584,7 +618,7 @@ export function compareImageBuffers(
       morphology = 'Localized Coating Spall / Pit';
     }
 
-    // Map coordinates back onto captured frame space
+    // Rigid registration uses reference-frame boxes. Legacy translation maps back to capture.
     const boxX = Math.max(0, Math.min(width - 1, reg.minX + shiftX));
     const boxY = Math.max(0, Math.min(height - 1, reg.minY + shiftY));
 
@@ -605,12 +639,14 @@ export function compareImageBuffers(
     };
   });
 
+  const denominator = registration ? usableCount : total;
   const analysis: DifferenceAnalysisResult = {
+    ...(registration ? { alignment: registration.summary } : {}),
     ssimScore: Number(ssimScore.toFixed(4)),
-    meanAbsDiff: Number((total > 0 ? diffSum / total : 0).toFixed(2)),
+    meanAbsDiff: Number((denominator > 0 ? diffSum / denominator : 0).toFixed(2)),
     maxAbsDiff: Number(maxAbsDiff.toFixed(1)),
-    changedPixelPercent: Number((total > 0 ? (changedPixels / total) * 100 : 0).toFixed(2)),
-    edgeDiffScore: Number((total > 0 ? edgeDiffSum / (total * 255) : 0).toFixed(4)),
+    changedPixelPercent: Number((denominator > 0 ? (changedPixels / denominator) * 100 : 0).toFixed(2)),
+    edgeDiffScore: Number((denominator > 0 ? edgeDiffSum / (denominator * 255) : 0).toFixed(4)),
     thresholdUsed: diffThreshold,
     indications,
     analyzedWidth: width,

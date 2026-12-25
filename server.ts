@@ -6,6 +6,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { LOCAL_BLADE_ASSETS } from './src/constants/assets';
 import { inspectImageBytes, MAX_IMAGE_BYTES } from './src/utils/imageValidation';
+import { isAcceptedRegistration } from './src/utils/imageRegistration';
 import { isConsistentQualityAssessment } from './src/utils/cvAnalysis';
 import { db, DB_PATH, UPLOADS_DIR, initializeDatabase } from './src/server/db';
 import {
@@ -1388,6 +1389,10 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   if (!metadata || !qualityMetrics || !diffAnalysis || !geometryDeviation) {
     res.status(400).json({ error: 'Inspection metadata, quality metrics, CV difference, and geometry data are required.' });
     return;
+  }
+
+  if (!isAcceptedRegistration(diffAnalysis.alignment, diffAnalysis.analyzedWidth, diffAnalysis.analyzedHeight) || diffAnalysis.preprocessing?.profile !== 'optical-preprocess-v1' || diffAnalysis.preprocessing.width !== diffAnalysis.analyzedWidth || diffAnalysis.preprocessing.height !== diffAnalysis.analyzedHeight) {
+    res.status(400).json({ error: 'Accepted current rigid registration is required. Reposition or retake the primary image before archiving.' }); return;
   }
 
   // Verify consistency of the submitted quality profile and gate. The optical

@@ -33,7 +33,7 @@ export function DifferenceExplorerWorkspace({
   const [splitPercent, setSplitPercent] = useState<number>(50);
   const [liveThreshold, setLiveThreshold] = useState<number>(48);
   type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
-  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, liveThreshold]) : '';
+  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, liveThreshold]) : '';
   const [live, setLive] = useState<{ key: string; result: Comparison | null; error: string | null; pending: boolean } | null>(null);
   const current = live?.key === key ? live : null;
   const computing = !!activeInspection && (!current || current.pending);
@@ -49,7 +49,8 @@ export function DifferenceExplorerWorkspace({
       activeInspection.capturedImageUrl,
       { diffThreshold: liveThreshold, minRegionPixels: 34 },
       undefined,
-      activeInspection.diffAnalysis.preprocessing?.profile ?? 'legacy-stretch'
+      activeInspection.diffAnalysis.preprocessing?.profile ?? 'legacy-stretch',
+      activeInspection.diffAnalysis.alignment?.profile ?? 'legacy-translation'
     )
       .then((result) => {
         if (!cancelled) setLive({ key, result, error: null, pending: false });
@@ -285,15 +286,15 @@ export function DifferenceExplorerWorkspace({
                 )}
               </div>
               <div className="flex items-center justify-between font-mono text-[11px] text-slate-400">
-                <span>LOW DELTA (NOMINAL)</span>
+                <span>LOW DELTA</span>
                 <span className="text-sky-400">MODERATE SHIFT</span>
                 <span className="text-amber-400">HIGH DEVIATION</span>
-                <span className="text-rose-400">CRITICAL ANOMALY</span>
+                <span className="text-rose-400">HIGH DELTA</span>
               </div>
             </div>
           ) : (
             <div className="space-y-2">
-              {displayedDiff.preprocessing ? <PreprocessingDetails diff={displayedDiff} referenceUrl={current?.result?.preparedReferenceUrl} captureUrl={current?.result?.preparedCaptureUrl} showBoxes /> : <div className="relative aspect-[4/3] w-full overflow-hidden border border-[#223047] bg-[#080d16]">
+              {displayedDiff.preprocessing ? <PreprocessingDetails diff={displayedDiff} referenceUrl={current?.result?.preparedReferenceUrl} captureUrl={current?.result?.preparedCaptureUrl} alignedCaptureUrl={current?.result?.alignedCaptureUrl} showBoxes /> : <div className="relative aspect-[4/3] w-full overflow-hidden border border-[#223047] bg-[#080d16]">
               <img
                 src={activeInspection.capturedImageUrl}
                 alt="Legacy captured blade with approximate indication bounding boxes"
