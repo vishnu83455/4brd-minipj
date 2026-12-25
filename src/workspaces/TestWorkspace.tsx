@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
-import { LocalCameraDeviceSelector, useLocalCamera } from '../components/LocalCameraControls';
+import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera, type CameraFrame } from '../components/LocalCameraControls';
 import { LOCAL_BLADE_ASSETS } from '../constants/assets';
 import { generateSyntheticBladeSample, runFullVisualComparison } from '../utils/imagePipeline';
 import { generateBladePointCloudComparison, type DefectProfileType } from '../utils/geometryAnalysis';
@@ -11,6 +11,7 @@ function PhysicalBladeTest() {
   const [component, setComponent] = useState('Fan blade');
   const [reference, setReference] = useState('');
   const [capture, setCapture] = useState('');
+  const [cameraFrames, setCameraFrames] = useState<Partial<Record<'reference' | 'capture', Omit<CameraFrame, 'dataUrl'>>>>({});
   const [result, setResult] = useState<Awaited<ReturnType<typeof runFullVisualComparison>> | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -22,21 +23,16 @@ function PhysicalBladeTest() {
   const stopCamera = camera.stop;
   const startCamera = () => { setError(''); void camera.start(); };
   const captureFrame = (target: 'reference' | 'capture') => {
-    const video = camera.videoRef.current;
-    if (!cameraActive || !video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
-      setError('Camera is not ready. Try again.');
-      return;
+    if (!cameraActive || busy) return;
+    try {
+      const { dataUrl, ...info } = camera.captureFrame();
+      if (target === 'reference') setReference(dataUrl); else setCapture(dataUrl);
+      setCameraFrames((previous) => ({ ...previous, [target]: info }));
+      setResult(null);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to capture camera frame.');
     }
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) { setError('Unable to capture frame.'); return; }
-    ctx.drawImage(video, 0, 0);
-    const src = canvas.toDataURL('image/jpeg', 0.95);
-    if (target === 'reference') setReference(src); else setCapture(src);
-    setResult(null);
-    setError('');
   };
   const load = async (file: File | undefined, target: 'reference' | 'capture') => {
     if (!file) return;
@@ -55,6 +51,7 @@ function PhysicalBladeTest() {
         reader.readAsDataURL(file);
       });
       if (target === 'reference') setReference(url); else setCapture(url);
+      setCameraFrames((previous) => ({ ...previous, [target]: undefined }));
     } catch { setError('Unable to read image.'); }
     finally { setBusy(false); }
   };
@@ -77,7 +74,7 @@ function PhysicalBladeTest() {
       <h2 className="text-sm font-semibold">Physical Component Test — Experimental</h2>
       <p className="text-xs text-slate-400">Use the same fixed camera, background, distance and lighting for both images. Results are visual differences only, not certified defect diagnoses or physical measurements. No inspection records are saved.</p>
       <label className="block text-xs">Component type
-        <select disabled={busy} value={component} onChange={e => { stopCamera(); setComponent(e.target.value); setReference(''); setCapture(''); setResult(null); setError(''); }} className="ml-2 border border-[#223047] bg-[#080d16] p-2">
+        <select disabled={busy} value={component} onChange={e => { stopCamera(); setComponent(e.target.value); setReference(''); setCapture(''); setCameraFrames({}); setResult(null); setError(''); }} className="ml-2 border border-[#223047] bg-[#080d16] p-2">
           {['Fan blade','Compressor blade','Turbine blade','Shaft','Bearing','Combustor'].map(c => <option key={c}>{c}</option>)}
         </select>
       </label>
@@ -86,23 +83,25 @@ function PhysicalBladeTest() {
         <div className="space-y-2 border border-[#223047] p-3">
           <p className="text-xs">Live camera — keep the camera and component fixture stationary between captures.</p>
           <LocalCameraDeviceSelector camera={camera} disabled={busy} />
-          <video ref={camera.videoRef} muted playsInline className={cameraActive || cameraStarting ? 'w-full max-w-lg bg-black' : 'hidden'} />
+          <LocalCameraPreview camera={camera} />
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy || cameraStarting || cameraActive} onClick={startCamera} className="bg-sky-600 px-3 py-2 text-xs disabled:opacity-50">{cameraStarting ? 'Starting camera...' : 'Start webcam'}</button>
-            <button type="button" disabled={!cameraActive || busy} onClick={() => captureFrame('reference')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture reference</button>
-            <button type="button" disabled={!cameraActive || busy} onClick={() => captureFrame('capture')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture inspection</button>
+            <button type="button" disabled={!cameraActive || !camera.frameReady || busy} onClick={() => captureFrame('reference')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture reference</button>
+            <button type="button" disabled={!cameraActive || !camera.frameReady || busy} onClick={() => captureFrame('capture')} className="border border-sky-500 px-3 py-2 text-xs disabled:opacity-50">Capture inspection</button>
             <button type="button" disabled={!cameraActive && !cameraStarting} onClick={stopCamera} className="border border-[#223047] px-3 py-2 text-xs disabled:opacity-50">{cameraStarting ? 'Cancel startup' : 'Stop webcam'}</button>
           </div>
         </div>
         <div className="grid gap-4 md:grid-cols-2">
           {(['reference','capture'] as const).map(target => {
             const src = target === 'reference' ? reference : capture;
+            const frame = cameraFrames[target];
             return <div key={target} className="space-y-2">
               <label className="block text-xs">{target === 'reference' ? 'Intact reference image' : 'Inspection image'}
                 <input disabled={busy} type="file" accept="image/jpeg,image/png,image/webp" className="block w-full mt-2 text-xs" onChange={e => { void load(e.target.files?.[0], target); e.target.value = ''; }} />
               </label>
-              {src && <div className="relative aspect-[4/3] border border-[#223047]">
-                <img src={src} alt={target} className="absolute inset-0 h-full w-full object-fill" />
+              {frame && <p className="font-mono text-[11px] text-slate-400">{frame.width} × {frame.height} px · {(frame.encodedBytes / 1024).toFixed(1)} KiB JPEG · {frame.deviceLabel} · {new Date(frame.capturedAt).toLocaleTimeString()}</p>}
+              {src && <div className="relative border border-[#223047]">
+                <img src={src} alt={target} className="block h-auto w-full" />
                 {target === 'capture' && result?.diff.indications.map(ind => <div key={ind.id} className="absolute pointer-events-none border-2 border-amber-400" style={{left: ind.bbox.x*100+'%',top:ind.bbox.y*100+'%',width:ind.bbox.width*100+'%',height:ind.bbox.height*100+'%'}}><span className="bg-[#080d16] text-[10px]">{ind.id}</span></div>)}
               </div>}
             </div>;
