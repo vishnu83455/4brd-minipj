@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
+import { ImageQualityCard } from '../components/ImageQualityCard';
 import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera, type CameraFrame } from '../components/LocalCameraControls';
 import { LocalImageUpload, type UploadedImageInfo, type ValidatedLocalImage } from '../components/LocalImageUpload';
 import { LOCAL_BLADE_ASSETS } from '../constants/assets';
 import { generateSyntheticBladeSample, runFullVisualComparison } from '../utils/imagePipeline';
 import { generateBladePointCloudComparison, type DefectProfileType } from '../utils/geometryAnalysis';
 import { BladePointCloud3D } from '../components/BladePointCloud3D';
-import type { DifferenceAnalysisResult, ImageQualityMetrics } from '../types';
+import type { ImageQualityMetrics } from '../types';
 
 function PhysicalBladeTest() {
   const [component, setComponent] = useState('Fan blade');
@@ -17,6 +18,7 @@ function PhysicalBladeTest() {
   const [uploading, setUploading] = useState({ reference: false, capture: false });
   const anyUploading = uploading.reference || uploading.capture;
   const [result, setResult] = useState<Awaited<ReturnType<typeof runFullVisualComparison>> | null>(null);
+  const [qualityPair, setQualityPair] = useState<{ reference: ImageQualityMetrics; capture: ImageQualityMetrics } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [threshold, setThreshold] = useState(34);
@@ -34,6 +36,7 @@ function PhysicalBladeTest() {
       setCameraFrames((previous) => ({ ...previous, [target]: info }));
       setUploadFiles((previous) => ({ ...previous, [target]: undefined }));
       setResult(null);
+      setQualityPair(null);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to capture camera frame.');
@@ -44,16 +47,17 @@ function PhysicalBladeTest() {
     setUploadFiles((previous) => ({ ...previous, [target]: fileInfo }));
     setCameraFrames((previous) => ({ ...previous, [target]: undefined }));
     setResult(null);
+    setQualityPair(null);
     setError('');
   };
   const compare = async () => {
     if (!supported || !reference || !capture || busy || anyUploading) return;
-    setBusy(true); setResult(null); setError('');
+    setBusy(true); setResult(null); setQualityPair(null); setError('');
     try {
-      const baseline = await runFullVisualComparison(reference, reference);
       const next = await runFullVisualComparison(reference, capture, { diffThreshold: threshold });
-      if (baseline.quality.overallStatus === 'fail' || next.quality.overallStatus === 'fail') {
-        setError('Image quality failed. Retake the reference or inspection image. ' + [...baseline.quality.notes, ...next.quality.notes].join(' '));
+      setQualityPair({ reference: next.referenceQuality, capture: next.quality });
+      if (next.referenceQuality.overallStatus === 'fail' || next.quality.overallStatus === 'fail') {
+        setError('Image quality failed. Retake or replace the affected image before comparing.');
         return;
       }
       setResult(next);
@@ -65,7 +69,7 @@ function PhysicalBladeTest() {
       <h2 className="text-sm font-semibold">Physical Component Test — Experimental</h2>
       <p className="text-xs text-slate-400">Use the same fixed camera, background, distance and lighting for both images. Results are visual differences only, not certified defect diagnoses or physical measurements. No inspection records are saved.</p>
       <label className="block text-xs">Component type
-        <select disabled={busy || anyUploading} value={component} onChange={e => { stopCamera(); setComponent(e.target.value); setReference(''); setCapture(''); setCameraFrames({}); setUploadFiles({}); setResult(null); setError(''); }} className="ml-2 border border-[#223047] bg-[#080d16] p-2">
+        <select disabled={busy || anyUploading} value={component} onChange={e => { stopCamera(); setComponent(e.target.value); setReference(''); setCapture(''); setCameraFrames({}); setUploadFiles({}); setResult(null); setQualityPair(null); setError(''); }} className="ml-2 border border-[#223047] bg-[#080d16] p-2">
           {['Fan blade','Compressor blade','Turbine blade','Shaft','Bearing','Combustor'].map(c => <option key={c}>{c}</option>)}
         </select>
       </label>
@@ -108,10 +112,11 @@ function PhysicalBladeTest() {
         </label>
         <button disabled={busy || anyUploading || !reference || !capture} onClick={compare} className="bg-sky-600 px-4 py-2 text-xs disabled:opacity-50">{busy ? 'Processing...' : 'Compare physical images'}</button>
         {error && <p role="alert" className="text-xs text-amber-300">{error}</p>}
+        {qualityPair && <div className="grid gap-3 md:grid-cols-2"><ImageQualityCard title="Reference image quality" quality={qualityPair.reference} /><ImageQualityCard title="Inspection image quality" quality={qualityPair.capture} /></div>}
         {result && <div className="space-y-2">
           <p className="text-xs">Image quality: {result.quality.overallStatus} · SSIM: {(result.diff.ssimScore*100).toFixed(2)}% · Localized regions: {result.diff.indications.length} · Changed pixels: {result.diff.changedPixelPercent}%</p>
           <p className="text-xs text-amber-300">{result.diff.indications.length ? 'Visual differences require review.' : 'No regions exceeded the selected threshold; this does not establish absence of damage.'}</p>
-          <p className="text-xs">{result.quality.notes.join(' ')}</p>
+          {(result.referenceQuality.overallStatus === 'warning' || result.quality.overallStatus === 'warning') && <p className="text-xs text-amber-300">Comparison shown for experimental evaluation only; inspect the quality warning before interpreting differences.</p>}
           <img src={result.heatmapDataUrl} alt="Difference heatmap in reference coordinates" className="w-full max-w-lg border border-[#223047]"/>
         </div>}
       </>}
@@ -126,36 +131,30 @@ export function TestWorkspace() {
   const [geomProfile, setGeomProfile] = useState<DefectProfileType>('leading_edge_nick');
   const [geomToleranceMm, setGeomToleranceMm] = useState<number>(0.15);
 
-  const [testImageUrl, setTestImageUrl] = useState<string>('');
-  const [heatmapUrl, setHeatmapUrl] = useState<string>('');
-  const [quality, setQuality] = useState<ImageQualityMetrics | null>(null);
-  const [diff, setDiff] = useState<DifferenceAnalysisResult | null>(null);
-  const [running, setRunning] = useState<boolean>(false);
-
-  const runBenchTest = useCallback(async () => {
-    setRunning(true);
-    try {
-      const generated = await generateSyntheticBladeSample(
-        LOCAL_BLADE_ASSETS.hptReference,
-        syntheticDefect
-      );
-      setTestImageUrl(generated);
-      const result = await runFullVisualComparison(
-        LOCAL_BLADE_ASSETS.hptReference,
-        generated,
-        { diffThreshold, minRegionPixels }
-      );
-      setQuality(result.quality);
-      setDiff(result.diff);
-      setHeatmapUrl(result.heatmapDataUrl);
-    } finally {
-      setRunning(false);
-    }
-  }, [syntheticDefect, diffThreshold, minRegionPixels]);
+  const [benchRevision, setBenchRevision] = useState(0);
+  const benchKey = `${syntheticDefect}:${diffThreshold}:${minRegionPixels}:${benchRevision}`;
+  const [bench, setBench] = useState<{ key: string; image: string; result: Awaited<ReturnType<typeof runFullVisualComparison>> | null; error: string | null; running: boolean } | null>(null);
+  const currentBench = bench?.key === benchKey ? bench : null;
+  const testImageUrl = currentBench?.image ?? '';
+  const heatmapUrl = currentBench?.result?.heatmapDataUrl ?? '';
+  const quality = currentBench?.result?.quality ?? null;
+  const diff = currentBench?.result?.diff ?? null;
+  const running = !currentBench || currentBench.running;
 
   useEffect(() => {
-    runBenchTest();
-  }, [runBenchTest]);
+    let cancelled = false;
+    setBench({ key: benchKey, image: '', result: null, error: null, running: true });
+    void (async () => {
+      try {
+        const generated = await generateSyntheticBladeSample(LOCAL_BLADE_ASSETS.hptReference, syntheticDefect);
+        const result = await runFullVisualComparison(LOCAL_BLADE_ASSETS.hptReference, generated, { diffThreshold, minRegionPixels });
+        if (!cancelled) setBench({ key: benchKey, image: generated, result, error: null, running: false });
+      } catch (error) {
+        if (!cancelled) setBench({ key: benchKey, image: '', result: null, error: error instanceof Error ? error.message : 'Calibration comparison failed.', running: false });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [benchKey, syntheticDefect, diffThreshold, minRegionPixels]);
 
   const geomResult = generateBladePointCloudComparison(geomProfile, geomToleranceMm, 44, 18);
 
@@ -264,7 +263,7 @@ export function TestWorkspace() {
 
           <button
             type="button"
-            onClick={runBenchTest}
+            onClick={() => setBenchRevision((previous) => previous + 1)}
             disabled={running}
             className="flex w-full items-center justify-center gap-1.5 border border-sky-500 bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
           >
@@ -272,6 +271,7 @@ export function TestWorkspace() {
             {running ? 'Running Bench Pipeline...' : 'Re-Run CV Bench Check'}
           </button>
 
+          {currentBench?.error && <p role="alert" className="text-xs text-amber-300">{currentBench.error}</p>}
           {diff && quality && (
             <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-[11px]">
               <div className="flex justify-between px-3 py-2">
