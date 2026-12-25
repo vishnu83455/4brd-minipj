@@ -293,6 +293,41 @@ export interface InspectionReviewDashboard {
   records: InspectionReviewSummary[];
 }
 
+export type EvidenceFileStatus = 'present' | 'missing' | 'unreadable' | 'invalid' | 'not_served' | 'unknown';
+export type RecordedCaptureSource = InspectionMetadata['captureSource'] | 'unknown';
+
+export interface EvidenceIssue {
+  inspectionId: number | null;
+  componentId: number;
+  recordCode: string;
+  engineSerial: string;
+  componentCode: string;
+  field: 'captured_image' | 'inspection_reference' | 'component_reference';
+  status: Exclude<EvidenceFileStatus, 'present'>;
+}
+
+export interface EvidenceActivityDashboard {
+  asOf: string;
+  storage: {
+    accessible: boolean;
+    uploadFiles: number | null;
+    uploadBytes: number | null;
+    unreferencedUploadFiles: number | null;
+  };
+  captureSources: Record<RecordedCaptureSource, number>;
+  bundledCaptureRecords: number;
+  uploadCaptureRecords: number;
+  referenceStatusCounts: Record<EvidenceFileStatus, number>;
+  affectedInspections: number;
+  affectedComponentBaselines: number;
+  issues: EvidenceIssue[];
+  reports: {
+    total: number;
+    recent: ReportLogRecord[];
+  };
+  recentAuditEvents: Array<Omit<AuditLogRecord, 'details'>> | null;
+}
+
 export interface DashboardPayload {
   counts: {
     registeredEngines: number;
@@ -305,6 +340,7 @@ export interface DashboardPayload {
   engineProgress: EngineProgress[];
   maintenance: MaintenanceDashboard;
   reviews: InspectionReviewDashboard;
+  evidenceActivity: EvidenceActivityDashboard;
   componentStatus: Array<BladeProgress & {
     componentId: number;
     lifecycleStatus: 'active' | 'retired';
