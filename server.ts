@@ -21,6 +21,8 @@ import {
 import type {
   ComponentRecord,
   DashboardPayload,
+  BladeProgress,
+  EngineProgress,
   EngineRecord,
   EngineSectionId,
   InspectionRecord,
@@ -355,24 +357,111 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
       .get() as { total: number }
   ).total;
 
-  const componentRows = db
-    .prepare(
-      `
-      SELECT c.id AS component_id, c.component_code, c.name, c.section, c.blade_count, c.status, c.lifecycle_status,
-             e.serial_number AS engine_serial,
-             COUNT(DISTINCT i.blade_index) AS inspected_blades,
-             COUNT(i.id) AS total_records,
-             SUM(CASE WHEN i.status IN ('pending_review', 'hold') THEN 1 ELSE 0 END) AS pending_records,
-             COALESCE(SUM(i.indications_count), 0) AS indications_count,
-             MAX(i.created_at) AS last_inspected_at
-      FROM components c
-      JOIN engines e ON e.id = c.engine_id
-      LEFT JOIN inspections i ON i.component_id = c.id AND i.engine_id = c.engine_id AND ((i.blade_id IS NULL AND NOT EXISTS (SELECT 1 FROM blade_registry b WHERE b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL)) OR EXISTS (SELECT 1 FROM blade_registry b WHERE b.id=i.blade_id AND b.component_id=i.component_id AND b.blade_index=i.blade_index AND b.removed_at IS NULL))
-      GROUP BY c.id
-      ORDER BY e.serial_number ASC, c.id ASC
-      `
+  // Coverage uses the latest inspection of each current blade identity in
+  // each valid slot. Legacy slot-only records count only if no active blade
+  // identity has been registered there. Historical records remain untouched.
+  const componentRows = db.prepare(`
+    WITH ranked AS (
+      SELECT i.*,
+             ROW_NUMBER() OVER (
+               PARTITION BY i.component_id, i.blade_index
+               ORDER BY i.created_at DESC, i.id DESC
+             ) AS slot_rank
+      FROM inspections i
+      JOIN components c ON c.id = i.component_id AND c.engine_id = i.engine_id
+      WHERE i.blade_index BETWEEN 1 AND c.blade_count
+        AND (
+          (i.blade_id IS NULL AND NOT EXISTS (
+            SELECT 1 FROM blade_registry b WHERE b.component_id = i.component_id
+              AND b.blade_index = i.blade_index AND b.removed_at IS NULL
+          )) OR EXISTS (
+            SELECT 1 FROM blade_registry b WHERE b.id = i.blade_id
+              AND b.component_id = i.component_id AND b.blade_index = i.blade_index
+              AND b.removed_at IS NULL
+          )
+        )
     )
-    .all() as Array<Record<string, unknown>>;
+    SELECT c.id AS component_id, c.engine_id, c.component_code, c.name,
+           c.section, c.blade_count, c.status, c.lifecycle_status,
+           e.serial_number AS engine_serial,
+           COUNT(CASE WHEN i.slot_rank = 1 THEN 1 END) AS inspected_blades,
+           COUNT(CASE WHEN i.slot_rank = 1 AND i.status = 'approved' THEN 1 END) AS approved_blades,
+           COUNT(CASE WHEN i.slot_rank = 1 AND i.status = 'pending_review' THEN 1 END) AS pending_blades,
+           COUNT(CASE WHEN i.slot_rank = 1 AND i.status = 'hold' THEN 1 END) AS hold_blades,
+           COUNT(CASE WHEN i.slot_rank = 1 AND i.status = 'rejected' THEN 1 END) AS rejected_blades,
+           COUNT(i.id) AS total_records,
+           COUNT(CASE WHEN i.status IN ('pending_review', 'hold') THEN 1 END) AS pending_records,
+           COALESCE(SUM(CASE WHEN i.slot_rank = 1 THEN i.indications_count ELSE 0 END), 0) AS indications_count,
+           MAX(i.created_at) AS last_inspected_at
+    FROM components c
+    JOIN engines e ON e.id = c.engine_id
+    LEFT JOIN ranked i ON i.component_id = c.id
+    GROUP BY c.id
+    ORDER BY e.serial_number ASC, c.id ASC
+  `).all() as Array<Record<string, unknown>>;
+
+  const coveragePercent = (inspected: number, total: number) =>
+    total > 0 ? Math.floor(inspected / total * 1000) / 10 : 0;
+
+  const makeProgress = (r: Record<string, unknown>): BladeProgress => {
+    const bladeCount = Number(r.blade_count);
+    const inspectedBlades = Number(r.inspected_blades);
+    return {
+      bladeCount,
+      inspectedBlades,
+      remainingBlades: Math.max(0, bladeCount - inspectedBlades),
+      approvedBlades: Number(r.approved_blades),
+      pendingReviewBlades: Number(r.pending_blades),
+      holdBlades: Number(r.hold_blades),
+      rejectedBlades: Number(r.rejected_blades),
+      coveragePercent: coveragePercent(inspectedBlades, bladeCount),
+    };
+  };
+
+  const componentStatus: DashboardPayload['componentStatus'] = componentRows.map((r) => ({
+    ...makeProgress(r),
+    componentId: Number(r.component_id),
+    engineId: Number(r.engine_id),
+    lifecycleStatus: r.lifecycle_status === 'retired' ? 'retired' : 'active',
+    componentCode: String(r.component_code),
+    name: String(r.name),
+    section: String(r.section) as EngineSectionId,
+    engineSerial: String(r.engine_serial),
+    totalRecords: Number(r.total_records),
+    pendingRecords: Number(r.pending_records),
+    indicationsCount: Number(r.indications_count),
+    status: String(r.status),
+    lastInspectedAt: r.last_inspected_at ? String(r.last_inspected_at) : null,
+  }));
+
+  const engineRows = db.prepare(
+    'SELECT id, serial_number, model_code FROM engines ORDER BY serial_number'
+  ).all() as Array<{ id: number; serial_number: string; model_code: string }>;
+
+  const engineProgress: EngineProgress[] = engineRows.map((engine) => {
+    const components = componentStatus.filter((c) => c.engineId === engine.id);
+    const active = components.filter((c) => c.lifecycleStatus === 'active');
+    const sum = (key: Exclude<keyof BladeProgress, 'coveragePercent'>) =>
+      active.reduce((total, component) => total + component[key], 0);
+    const bladeCount = sum('bladeCount');
+    const inspectedBlades = sum('inspectedBlades');
+    return {
+      engineId: engine.id,
+      engineSerial: engine.serial_number,
+      modelCode: engine.model_code,
+      activeComponents: active.length,
+      retiredComponents: components.length - active.length,
+      coveredComponents: active.filter((c) => c.bladeCount > 0 && c.remainingBlades === 0).length,
+      bladeCount,
+      inspectedBlades,
+      remainingBlades: sum('remainingBlades'),
+      approvedBlades: sum('approvedBlades'),
+      pendingReviewBlades: sum('pendingReviewBlades'),
+      holdBlades: sum('holdBlades'),
+      rejectedBlades: sum('rejectedBlades'),
+      coveragePercent: coveragePercent(inspectedBlades, bladeCount),
+    };
+  });
 
   const historyRows = db
     .prepare(
@@ -399,21 +488,8 @@ app.get('/api/dashboard', requireAuth(), (_req, res) => {
       indicationsRequiringReview,
     },
     systemStatus: getWorkstationHealth(),
-    componentStatus: componentRows.map((r) => ({
-      componentId: Number(r.component_id),
-      lifecycleStatus: r.lifecycle_status === 'retired' ? 'retired' : 'active',
-    componentCode: String(r.component_code),
-      name: String(r.name),
-      section: String(r.section) as EngineSectionId,
-      engineSerial: String(r.engine_serial),
-      bladeCount: Number(r.blade_count),
-      inspectedBlades: Number(r.inspected_blades),
-      totalRecords: Number(r.total_records),
-      pendingRecords: Number(r.pending_records ?? 0),
-      indicationsCount: Number(r.indications_count ?? 0),
-      status: String(r.status),
-      lastInspectedAt: r.last_inspected_at ? String(r.last_inspected_at) : null,
-    })),
+    componentStatus,
+    engineProgress,
     inspectionHistory: historyRows.map((h) => ({
       date: h.date,
       total: Number(h.total),
