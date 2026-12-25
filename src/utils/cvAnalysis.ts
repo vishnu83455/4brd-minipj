@@ -2,17 +2,10 @@ import type {
   DetectedIndication,
   DifferenceAnalysisResult,
   ImageQualityMetrics,
+  ImageQualityLimits,
 } from '../types';
 
-export interface QualityThresholds {
-  minWidth: number;
-  minHeight: number;
-  minSharpnessVariance: number;
-  minBrightness: number;
-  maxBrightness: number;
-  minContrastStdDev: number;
-  maxGlarePercent: number;
-}
+export type QualityThresholds = ImageQualityLimits;
 
 export const DEFAULT_QUALITY_THRESHOLDS: QualityThresholds = {
   minWidth: 320,
@@ -22,6 +15,7 @@ export const DEFAULT_QUALITY_THRESHOLDS: QualityThresholds = {
   maxBrightness: 215,
   minContrastStdDev: 18,
   maxGlarePercent: 8.5,
+  maxUnderexposedPercent: 20,
 };
 
 export interface DiffOptions {
@@ -110,53 +104,64 @@ export function evaluateImageQuality(
   const glarePercent = total > 0 ? (glareCount / total) * 100 : 0;
   const underexposedPercent = total > 0 ? (darkCount / total) * 100 : 0;
 
-  const checks = {
-    resolutionOk: originalWidth >= thresholds.minWidth && originalHeight >= thresholds.minHeight,
-    sharpnessOk: sharpnessVariance >= thresholds.minSharpnessVariance,
-    brightnessOk: meanBrightness >= thresholds.minBrightness && meanBrightness <= thresholds.maxBrightness,
-    contrastOk: contrastStdDev >= thresholds.minContrastStdDev,
-    glareOk: glarePercent <= thresholds.maxGlarePercent,
-  };
-
-  const notes: string[] = [];
-  if (!checks.resolutionOk) {
-    notes.push(`Resolution ${originalWidth}×${originalHeight} is below minimum ${thresholds.minWidth}×${thresholds.minHeight}.`);
-  }
-  if (!checks.sharpnessOk) {
-    notes.push(`Focus sharpness (${sharpnessVariance.toFixed(1)}) is below threshold (${thresholds.minSharpnessVariance}); check camera focus.`);
-  }
-  if (!checks.brightnessOk) {
-    notes.push(`Mean illumination (${meanBrightness.toFixed(1)}) outside calibrated range (${thresholds.minBrightness}–${thresholds.maxBrightness}).`);
-  }
-  if (!checks.contrastOk) {
-    notes.push(`Surface contrast (${contrastStdDev.toFixed(1)}) is low; inspect bench lighting uniformity.`);
-  }
-  if (!checks.glareOk) {
-    notes.push(`Specular glare covers ${glarePercent.toFixed(1)}% of frame (limit ${thresholds.maxGlarePercent}%).`);
-  }
-
-  const failedCount = Object.values(checks).filter((ok) => !ok).length;
-  let overallStatus: 'pass' | 'warning' | 'fail' = 'pass';
-  if (!checks.resolutionOk || !checks.sharpnessOk || failedCount >= 2) {
-    overallStatus = 'fail';
-  } else if (failedCount === 1) {
-    overallStatus = 'warning';
-  } else {
-    notes.push('All optical quality checks passed within calibrated bench tolerances.');
-  }
-
-  return {
-    width: originalWidth,
-    height: originalHeight,
+  // Round once before classification so the submitted values and check
+  // results can be verified consistently against the same limits.
+  const values = {
+    width: originalWidth, height: originalHeight,
     sharpnessVariance: Number(sharpnessVariance.toFixed(1)),
     meanBrightness: Number(meanBrightness.toFixed(1)),
     contrastStdDev: Number(contrastStdDev.toFixed(1)),
     glarePercent: Number(glarePercent.toFixed(2)),
     underexposedPercent: Number(underexposedPercent.toFixed(2)),
-    overallStatus,
-    checks,
-    notes,
   };
+  const checks = deriveQualityChecks(values, thresholds);
+  const notes: string[] = [];
+  if (!checks.resolutionOk) notes.push(`Resolution ${originalWidth}×${originalHeight} is below the ${thresholds.minWidth}×${thresholds.minHeight} long/short-side minimum. Choose a higher-resolution capture.`);
+  if (!checks.sharpnessOk) notes.push(`Low Laplacian sharpness (${values.sharpnessVariance}). Stabilize the camera, clean the lens and refocus before retaking.`);
+  if (!checks.brightnessOk) notes.push(`Mean brightness (${values.meanBrightness}/255) is outside the screening range. Adjust exposure and diffuse lighting.`);
+  if (!checks.contrastOk) notes.push(`Low contrast (${values.contrastStdDev}). Improve lighting and distinguish the component from its background.`);
+  if (!checks.glareOk) notes.push(`Near-white pixels cover ${values.glarePercent}% of the frame. Check for reflective hotspots or clipped highlights; reduce direct lighting or adjust angle.`);
+  if (!checks.underexposureOk) notes.push(`Near-black pixels cover ${values.underexposedPercent}% of the frame. Improve fill lighting or exposure to reveal shadow detail.`);
+  const overallStatus = classifyQuality(checks);
+  if (overallStatus === 'pass') notes.push('All prototype optical screening checks passed. Verify visible detail manually.');
+  return { ...values, qualityProfile: 'optical-v2', sampleWidth: width, sampleHeight: height, limits: { ...thresholds }, overallStatus, checks, notes };
+}
+
+export function deriveQualityChecks(values: Pick<ImageQualityMetrics, 'width'|'height'|'sharpnessVariance'|'meanBrightness'|'contrastStdDev'|'glarePercent'|'underexposedPercent'>, limits: QualityThresholds = DEFAULT_QUALITY_THRESHOLDS): ImageQualityMetrics['checks'] {
+  return {
+    resolutionOk: Math.max(values.width, values.height) >= limits.minWidth && Math.min(values.width, values.height) >= limits.minHeight,
+    sharpnessOk: values.sharpnessVariance >= limits.minSharpnessVariance,
+    brightnessOk: values.meanBrightness >= limits.minBrightness && values.meanBrightness <= limits.maxBrightness,
+    contrastOk: values.contrastStdDev >= limits.minContrastStdDev,
+    glareOk: values.glarePercent <= limits.maxGlarePercent,
+    underexposureOk: values.underexposedPercent <= limits.maxUnderexposedPercent,
+  };
+}
+
+export function classifyQuality(checks: ImageQualityMetrics['checks']): ImageQualityMetrics['overallStatus'] {
+  const failures = Object.values(checks).filter((ok) => ok === false).length;
+  return !checks.resolutionOk || !checks.sharpnessOk || failures >= 2 ? 'fail' : failures === 1 ? 'warning' : 'pass';
+}
+
+// Checks the shape, limits and internal consistency of client-reported metrics.
+// It does not independently measure the uploaded image on the server.
+export function isConsistentQualityAssessment(value: unknown): value is ImageQualityMetrics {
+  if (!value || typeof value !== 'object') return false;
+  const q = value as ImageQualityMetrics;
+  if (q.qualityProfile !== 'optical-v2' || !q.checks || !q.limits || !Array.isArray(q.notes) ||
+      q.notes.length > 12 || q.notes.some((note) => typeof note !== 'string' || note.length > 1000)) return false;
+  const dimensions = [q.width, q.height, q.sampleWidth, q.sampleHeight];
+  if (dimensions.some((n) => typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > 8192)) return false;
+  if (q.sampleWidth! > 320 || q.sampleHeight! > 320 || q.sampleWidth! > q.width || q.sampleHeight! > q.height) return false;
+  const bounded = (n: unknown, max: number) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= max;
+  if (!bounded(q.sharpnessVariance, 1040400) || !bounded(q.meanBrightness, 255) ||
+      !bounded(q.contrastStdDev, 255) || !bounded(q.glarePercent, 100) || !bounded(q.underexposedPercent, 100) ||
+      q.glarePercent + q.underexposedPercent > 100.01) return false;
+  if (Object.entries(DEFAULT_QUALITY_THRESHOLDS).some(([key, expected]) =>
+    q.limits![key as keyof QualityThresholds] !== expected)) return false;
+  const expected = deriveQualityChecks(q, DEFAULT_QUALITY_THRESHOLDS);
+  if (Object.entries(expected).some(([key, ok]) => q.checks[key as keyof ImageQualityMetrics['checks']] !== ok)) return false;
+  return q.overallStatus === classifyQuality(expected);
 }
 
 function computeSobelMagnitude(gray: Float32Array, width: number, height: number): Float32Array {
