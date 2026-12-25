@@ -1,17 +1,42 @@
 import { useMemo, useState } from 'react';
 import { Eye, FileText, ScanEye, Search } from 'lucide-react';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
-import type { InspectionRecord, InspectionStatus } from '../types';
+import type { EvidenceIssue, InspectionRecord, InspectionStatus, RecordedCaptureSource } from '../types';
 
 interface EvidenceExplorerWorkspaceProps {
   inspections: InspectionRecord[];
+  selectedInspectionId?: number | null;
+  evidenceIssues?: EvidenceIssue[];
   onOpenDifference: (id: number) => void;
   onOpenReview: (id: number) => void;
   onOpenReport: (id: number) => void;
 }
 
+const CAPTURE_SOURCE_LABEL: Record<RecordedCaptureSource, string> = {
+  webcam: 'Webcam', upload: 'File upload', calibration_sample: 'Calibration sample', unknown: 'Unknown',
+};
+function recordedSource(record: InspectionRecord): RecordedCaptureSource {
+  const source = record.metadata?.captureSource;
+  return source === 'webcam' || source === 'upload' || source === 'calibration_sample' ? source : 'unknown';
+}
+
+function EvidenceImage({ url, label }: { url: string; label: string }) {
+  const [failed, setFailed] = useState(false);
+  // Limit this preview to the workstation's two supported local image paths.
+  const valid = /^\/api\/uploads\/[a-f0-9-]+\.(jpg|jpeg|png|webp)$/.test(url) ||
+    /^\/src\/assets\/images\/[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(url);
+  return (
+    <div className="aspect-[4/3] overflow-hidden border border-[#223047] bg-[#080d16]">
+      {failed || !valid ? <div role="status" className="flex h-full items-center justify-center p-4 text-center text-xs text-amber-300">{valid ? 'Image unavailable or could not be decoded.' : 'Invalid local image reference.'}</div> :
+        <img src={url} alt={label} referrerPolicy="no-referrer" onError={() => setFailed(true)} className="h-full w-full object-contain" />}
+    </div>
+  );
+}
+
 export function EvidenceExplorerWorkspace({
   inspections,
+  selectedInspectionId = null,
+  evidenceIssues = [],
   onOpenDifference,
   onOpenReview,
   onOpenReport,
@@ -19,12 +44,14 @@ export function EvidenceExplorerWorkspace({
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | InspectionStatus>('all');
   const [onlyIndications, setOnlyIndications] = useState(false);
-  const [selectedId, setSelectedId] = useState<number | null>(inspections[0]?.id ?? null);
+  const [sourceFilter, setSourceFilter] = useState<RecordedCaptureSource | 'all'>('all');
+  const [selectedId, setSelectedId] = useState<number | null>(selectedInspectionId ?? inspections[0]?.id ?? null);
 
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return inspections.filter((rec) => {
       if (statusFilter !== 'all' && rec.status !== statusFilter) return false;
+      if (sourceFilter !== 'all' && recordedSource(rec) !== sourceFilter) return false;
       if (onlyIndications && rec.indicationsCount === 0) return false;
       if (!q) return true;
       return (
@@ -35,7 +62,7 @@ export function EvidenceExplorerWorkspace({
         rec.technicianName.toLowerCase().includes(q)
       );
     });
-  }, [inspections, searchTerm, statusFilter, onlyIndications]);
+  }, [inspections, searchTerm, statusFilter, onlyIndications, sourceFilter]);
 
   const activeRecord = filtered.find((r) => r.id === selectedId) ?? filtered[0] ?? null;
 
@@ -47,7 +74,7 @@ export function EvidenceExplorerWorkspace({
             Evidence Explorer
           </h1>
           <p className="text-xs text-slate-400">
-            Immutable local SQLite archive of captured inspection imagery, optical quality logs, and geometric deviation evidence
+            Local SQLite inspection archive with captured image references, optical quality logs, and geometric deviation evidence
           </p>
         </div>
         <div className="font-mono text-xs text-slate-400">
@@ -94,6 +121,13 @@ export function EvidenceExplorerWorkspace({
           ))}
         </div>
 
+        <label className="flex items-center gap-2 text-xs text-slate-300">Capture source
+          <select aria-label="Capture source" value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value as RecordedCaptureSource | 'all')} className="border border-[#223047] bg-[#151f30] px-2 py-1.5 text-slate-100">
+            <option value="all">All sources</option>
+            {(Object.keys(CAPTURE_SOURCE_LABEL) as RecordedCaptureSource[]).map((source) => <option key={source} value={source}>{CAPTURE_SOURCE_LABEL[source]}</option>)}
+          </select>
+        </label>
+
         <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300 whitespace-nowrap">
           <input
             type="checkbox"
@@ -139,7 +173,8 @@ export function EvidenceExplorerWorkspace({
                       }`}
                     >
                       <td className="px-3.5 py-2.5 font-mono font-semibold text-sky-300">
-                        {rec.recordCode}
+                        <button type="button" onClick={() => setSelectedId(rec.id)} className="text-left hover:text-sky-200">{rec.recordCode}</button>
+                        <div className="mt-1 font-sans font-normal text-[11px] text-slate-400">{CAPTURE_SOURCE_LABEL[recordedSource(rec)]}</div>
                       </td>
                       <td className="px-3 py-2.5">
                         <div className="font-medium text-slate-100">{rec.componentName}</div>
@@ -191,14 +226,18 @@ export function EvidenceExplorerWorkspace({
                 </h2>
               </div>
 
-              <div className="aspect-[4/3] overflow-hidden border border-[#223047] bg-[#080d16]">
-                <img
-                  src={activeRecord.capturedImageUrl}
-                  alt={`Evidence ${activeRecord.recordCode}`}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-contain"
-                />
+              <div>
+                <div className="mb-1 text-slate-400">Captured image · {CAPTURE_SOURCE_LABEL[recordedSource(activeRecord)]}</div>
+                <EvidenceImage key={activeRecord.id + ':capture:' + activeRecord.capturedImageUrl} url={activeRecord.capturedImageUrl} label={`Evidence ${activeRecord.recordCode}`} />
               </div>
+              <div>
+                <div className="mb-1 text-slate-400">Recorded reference image</div>
+                <EvidenceImage key={activeRecord.id + ':reference:' + activeRecord.referenceImageUrl} url={activeRecord.referenceImageUrl} label={`Reference for ${activeRecord.recordCode}`} />
+              </div>
+              {evidenceIssues.filter((issue) => issue.inspectionId === activeRecord.id).map((issue) => (
+                <p key={issue.field} role="status" className="border border-amber-500/30 bg-amber-950/20 p-2 text-amber-300">{issue.field === 'captured_image' ? 'Captured image' : 'Reference image'}: {issue.status.replace(/_/g, ' ')} at last dashboard check.</p>
+              ))}
+              <p className="text-[11px] text-slate-400">Recorded capture source does not establish image authenticity or physical inspection provenance.</p>
 
               <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-[11px]">
                 <div className="flex justify-between px-3 py-2">
