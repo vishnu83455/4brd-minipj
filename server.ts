@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { inspectImageBytes, MAX_IMAGE_BYTES } from './src/utils/imageValidation';
+import { isConsistentQualityAssessment } from './src/utils/cvAnalysis';
 import { db, DB_PATH, UPLOADS_DIR, initializeDatabase } from './src/server/db';
 import {
   createSession,
@@ -1313,6 +1314,24 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   }
   if (!metadata || !qualityMetrics || !diffAnalysis || !geometryDeviation) {
     res.status(400).json({ error: 'Inspection metadata, quality metrics, CV difference, and geometry data are required.' });
+    return;
+  }
+
+  // Verify consistency of the submitted quality profile and gate. The optical
+  // measurements themselves are browser-derived; this is not server pixel analysis.
+  const referenceQuality = metadata.referenceQuality;
+  if (!isConsistentQualityAssessment(qualityMetrics) || !isConsistentQualityAssessment(referenceQuality)) {
+    res.status(400).json({ error: 'Current, consistent optical quality assessments are required for both images.' });
+    return;
+  }
+  if (qualityMetrics.overallStatus === 'fail' || referenceQuality.overallStatus === 'fail') {
+    res.status(400).json({ error: 'Failed quality assessment: retake or replace the affected image before saving.' });
+    return;
+  }
+  const hasWarning = qualityMetrics.overallStatus === 'warning' || referenceQuality.overallStatus === 'warning';
+  const warningReason = typeof metadata.qualityWarningReason === 'string' ? metadata.qualityWarningReason.trim() : '';
+  if (hasWarning && (metadata.qualityWarningAcknowledged !== true || warningReason.length < 5 || warningReason.length > 1000)) {
+    res.status(400).json({ error: 'A visual-check acknowledgement and reason are required for quality warnings.' });
     return;
   }
 
