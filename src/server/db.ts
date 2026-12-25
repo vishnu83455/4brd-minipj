@@ -48,6 +48,7 @@ export function initializeDatabase(): void {
       status TEXT NOT NULL DEFAULT 'in_inspection',
       bay_location TEXT NOT NULL,
       total_hours REAL NOT NULL DEFAULT 0,
+      hours_recorded_at TEXT,
       total_cycles INTEGER NOT NULL DEFAULT 0,
       notes TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
@@ -102,6 +103,7 @@ export function initializeDatabase(): void {
       kind TEXT NOT NULL CHECK(kind IN ('inspection','repair','replacement','service')),
       description TEXT NOT NULL,
       due_date TEXT NOT NULL,
+      due_engine_hours REAL CHECK(due_engine_hours IS NULL OR due_engine_hours >= 0),
       status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled','completed','cancelled')),
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
@@ -150,6 +152,16 @@ export function initializeDatabase(): void {
     CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete BEFORE DELETE ON audit_logs
     BEGIN SELECT RAISE(ABORT, 'Audit records are append-only'); END;
   `);
+
+  const maintenanceColumns = db.prepare('PRAGMA table_info(maintenance_orders)').all() as {name:string}[];
+  if (!maintenanceColumns.some((column) => column.name === 'due_engine_hours')) {
+    db.exec('ALTER TABLE maintenance_orders ADD COLUMN due_engine_hours REAL CHECK(due_engine_hours IS NULL OR due_engine_hours >= 0)');
+  }
+  const engineColumns = db.prepare('PRAGMA table_info(engines)').all() as {name:string}[];
+  if (!engineColumns.some((column) => column.name === 'hours_recorded_at')) {
+    db.exec('ALTER TABLE engines ADD COLUMN hours_recorded_at TEXT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS maintenance_status_due_idx ON maintenance_orders(status, due_date)');
 
   const columns = db.prepare('PRAGMA table_info(components)').all() as {name:string}[];
   if (!columns.some(c=>c.name==='lifecycle_status')) {
