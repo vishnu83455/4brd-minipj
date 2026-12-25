@@ -10,6 +10,7 @@ import {
   Video,
   VideoOff,
 } from 'lucide-react';
+import { FollowUpReviewPanel, useFollowUpReview, RecordedFollowUp } from '../components/FollowUpReview';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
@@ -150,6 +151,11 @@ export function InspectionStudioWorkspace({
   const warningReason = result && warningAcknowledgement?.result === result && warningAcknowledgement.signature === sessionSignature ? warningAcknowledgement.reason : '';
   const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && !!result.diff.pixelDifference && !!result.diff.regionDetection && result.diff.boxProfile === 'mapped-boxes-v1' && !!result.diff.heatmap && !!result.diff.classification && !!result.heatmapDataUrl && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
   const diffAnalysis = result && !qualityFailed ? result.diff : null;
+  const followUp = useFollowUpReview(session, referenceImageUrl, diffAnalysis, differenceThreshold, 32);
+  const [referral, setReferral] = useState<{ result: Comparison; key: string; reason: string } | null>(null);
+  const referralKey = JSON.stringify([followUp.key, sessionSignature, followUp.decision]);
+  const referralReason = result && referral?.result === result && referral.key === referralKey ? referral.reason : '';
+  const followUpReady = !followUp.pending && !!followUp.decision && (!followUp.decision.requiresRetake || referralReason.trim().length >= 10);
   const analyzing = Boolean(referenceImageUrl && capturedImageSrc && (!currentAnalysis || currentAnalysis.pending));
   const analysisError = currentAnalysis?.error ?? null;
 
@@ -253,6 +259,7 @@ export function InspectionStudioWorkspace({
     }
     if (qualityFailed) { setSaveError('Image quality failed. Retake or replace the affected image before saving.'); return; }
     if (qualityWarned && warningReason.trim().length < 5) { setSaveError('Record a reason for continuing with the quality warning.'); return; }
+    if (!followUpReady) { setSaveError('Complete all same-angle comparisons and resolve the ambiguity or record an explicit manual-review referral.'); return; }
     if (!qualityAccepted || !qualityMetrics || !referenceQuality || !diffAnalysis || analyzing) {
       setSaveError('Wait for quality screening and accepted image registration before saving.');
       return;
@@ -266,7 +273,9 @@ export function InspectionStudioWorkspace({
             ? 'leading_edge_nick'
             : defectProfile
           : 'nominal';
-      const key = JSON.stringify([sessionScope, sessionSignature, session.events, primary.id, referenceImageUrl, inspectionType, shift, lightingCondition, magnification, cameraStationId, workOrderRef, technicianNotes, warningReason, qualityMetrics, referenceQuality, diffAnalysis, result?.heatmapDataUrl]);
+      const followUpQuality = new Map(followUp.entries.flatMap(entry => entry.status === 'completed' ? [[entry.photoId, entry.quality] as const] : []));
+      const followUpEvidence = { comparisons: followUp.entries, decision: followUp.decision!, referralReason: followUp.decision!.requiresRetake ? referralReason.trim() : '' };
+      const key = JSON.stringify([followUpEvidence, sessionScope, sessionSignature, session.events, primary.id, referenceImageUrl, inspectionType, shift, lightingCondition, magnification, cameraStationId, workOrderRef, technicianNotes, warningReason, qualityMetrics, referenceQuality, diffAnalysis, result?.heatmapDataUrl]);
       if (archiveAttempt.current?.key !== key) {
         archiveAttempt.current = { key, submissionId: crypto.randomUUID(), geometry: generateBladePointCloudComparison(inferredProfile, 0.15).summary };
       }
@@ -286,10 +295,11 @@ export function InspectionStudioWorkspace({
           primaryPhotoId: primary.id,
           heatmapDataUrl: result!.heatmapDataUrl,
           captureHistory: session.events,
+          followUp: followUpEvidence,
           photoSet: session.photos.map((photo) => ({
             id: photo.id, angle: photo.angle, source: photo.source, capturedAt: photo.capturedAt,
             revision: photo.revision, retakes: photo.retakes,
-            quality: photo.id === primary.id ? qualityMetrics : photo.quality,
+            quality: photo.id === primary.id ? qualityMetrics : (followUpQuality.get(photo.id) ?? photo.quality),
             ...(photo.source === 'sample' ? { sampleUrl: photo.src } : { dataUrl: photo.src }),
             captureMetadata: { frameInfo: photo.frameInfo, uploadInfo: photo.uploadInfo, sampleLabel: photo.sampleLabel },
           })),
@@ -669,7 +679,7 @@ export function InspectionStudioWorkspace({
               onRetake={(photo) => { if (photo.source !== 'webcam') camera.stop(); setCaptureMode(photo.source); setCaptureError(null); }}
               onPrimaryChanged={() => { setSavedRecord(null); setSaveError(null); }}
               onClear={() => { setSavedRecord(null); setSaveError(null); }} />
-            <p className="mt-2 text-[11px] text-slate-400">Choose a view matching the reference framing for primary comparison. Additional views are assessed independently and not combined into a defect diagnosis. Photo sets are temporary; changing account or blade identity resets the set.</p>
+            <p className="mt-2 text-[11px] text-slate-400">Choose a view matching the reference framing for primary comparison. Distinct same-angle photos are compared for corroboration; different angles remain separate manual evidence. Photo sets are temporary; changing account or blade identity resets the set.</p>
           </div>
 
           {/* Main Image Preview with Live Indication Bounding Boxes */}
@@ -794,6 +804,7 @@ export function InspectionStudioWorkspace({
             </div>
           )}
 
+          {primary && (savedRecord?.photoSet?.followUp ? <RecordedFollowUp followUp={savedRecord.photoSet.followUp} primary={savedRecord.diffAnalysis.classification} photos={savedRecord.photoSet.photos} primaryId={savedRecord.photoSet.primaryPhotoId} /> : <FollowUpReviewPanel decision={followUp.decision} entries={followUp.entries} pending={followUp.pending} candidateCount={followUp.candidateCount} primary={diffAnalysis?.classification} primaryAngle={primary.angle} request onRequest={session.prepareFollowUp} disabled={saving || uploadBusy || !!savedRecord} referralReason={referralReason} onReferralChange={reason => { if(result) setReferral({result,key:referralKey,reason}); }} photos={session.photos} />)}
           {qualityMetrics && (
             <div className="mt-3 space-y-3 text-xs">
               <ImageQualityCard title="Captured image quality" quality={qualityMetrics} />
@@ -891,14 +902,14 @@ export function InspectionStudioWorkspace({
             <button
               type="button"
               onClick={handleSaveEvidence}
-              disabled={saving || analyzing || uploadBusy || !!session.retake || !!savedRecord || !qualityAccepted}
+              disabled={saving || analyzing || uploadBusy || !!session.retake || !!savedRecord || !qualityAccepted || !followUpReady}
               className="flex w-full items-center justify-center gap-2 border border-sky-500 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
               {saving
                 ? 'Archiving to Local SQLite...'
                 : authUser
-                  ? savedRecord ? 'Photo Set Archived' : 'Archive Complete Photo Set'
+                  ? savedRecord ? 'Photo Set Archived' : followUp.decision?.requiresRetake ? 'Archive Unresolved Evidence for Review' : 'Archive Complete Photo Set'
                   : 'Sign In to Save Evidence'}
             </button>
           </div>

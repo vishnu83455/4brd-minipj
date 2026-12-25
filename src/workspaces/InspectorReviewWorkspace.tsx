@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { CheckCircle2, ClipboardCheck, ShieldAlert } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { RecordedFollowUp } from '../components/FollowUpReview';
 import { DefectClassificationCard } from '../components/DefectClassificationCard';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
@@ -51,6 +52,8 @@ export function InspectorReviewWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  const approvalBlocked = !!activeRecord?.photoSet?.followUp?.decision.requiresRetake;
+  const effectiveDisposition = approvalBlocked && disposition === 'approved' ? 'hold' : disposition;
   const canReviewRole = authUser && (authUser.role === 'inspector' || authUser.role === 'admin');
 
   const handleSubmit = async (e: FormEvent) => {
@@ -82,7 +85,7 @@ export function InspectorReviewWorkspace({
         method: 'POST',
         token: authToken,
         body: {
-          status: disposition,
+          status: effectiveDisposition,
           reviewNotes: reviewNotes.trim(),
         },
       });
@@ -223,6 +226,7 @@ export function InspectorReviewWorkspace({
 
               {activeRecord.diffAnalysis.boxProfile ? <DefectBoxExplorer key={activeRecord.id} diff={activeRecord.diffAnalysis} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} /> : <p className="text-xs text-slate-400">Legacy indication coordinates are not projected on the original capture. Open Difference Explorer for the recorded comparison.</p>}
 
+              <RecordedFollowUp followUp={activeRecord.photoSet?.followUp} primary={activeRecord.diffAnalysis.classification} photos={activeRecord.photoSet?.photos} primaryId={activeRecord.photoSet?.primaryPhotoId} />
               <DefectClassificationCard classification={activeRecord.diffAnalysis.classification} recorded />
               {activeRecord.photoSet?.heatmap ? <details className="space-y-2 text-xs"><summary className="cursor-pointer text-sky-300">View archived difference heatmap</summary><DifferenceHeatmapViewer key={activeRecord.id} diff={activeRecord.diffAnalysis} heatmapUrl={activeRecord.photoSet.heatmap.imageUrl} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} archived={activeRecord.photoSet.heatmap} /></details> : <p className="text-xs text-slate-400">No stored heatmap derivative (legacy record).</p>}
               {/* Quantitative Metrics */}
@@ -284,6 +288,7 @@ export function InspectorReviewWorkspace({
                   )}
                 </div>
 
+                {approvalBlocked && <p role="alert" className="border border-amber-500/40 bg-amber-950/20 p-2 text-xs text-amber-200">Approval is blocked because photo evidence is unresolved. Record hold or rejection and obtain a new inspection with resolved evidence.</p>}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   {(
                     [
@@ -295,9 +300,10 @@ export function InspectorReviewWorkspace({
                     <button
                       key={val}
                       type="button"
+                      disabled={submitting || (val === 'approved' && approvalBlocked)}
                       onClick={() => setDisposition(val)}
-                      className={`border px-3 py-2 text-xs font-medium transition-colors ${
-                        disposition === val
+                      className={`border px-3 py-2 text-xs font-medium transition-colors disabled:opacity-50 ${
+                        effectiveDisposition === val
                           ? activeClass
                           : 'border-[#223047] bg-[#0f1724] text-slate-300 hover:border-slate-500'
                       }`}

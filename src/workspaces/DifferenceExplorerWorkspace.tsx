@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Box, Columns2, Flame, Layers, ScanEye } from 'lucide-react';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
+import { RecordedFollowUp } from '../components/FollowUpReview';
 import { DefectClassificationCard } from '../components/DefectClassificationCard';
 import { RegionDetectionDetails } from '../components/RegionDetectionDetails';
 import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
@@ -342,6 +343,7 @@ export function DifferenceExplorerWorkspace({
 
           {current?.error && <p role="alert" className="text-xs text-amber-300">Live comparison unavailable: {current.error} Showing archived metrics.</p>}
           <PixelDifferenceDetails diff={displayedDiff} />
+          <RecordedFollowUp followUp={activeInspection.photoSet?.followUp} primary={activeInspection.diffAnalysis.classification} photos={activeInspection.photoSet?.photos} primaryId={activeInspection.photoSet?.primaryPhotoId} />
           <DefectClassificationCard classification={displayedDiff.classification} recorded={showArchivedHeatmap || !liveDiff} />
           <RegionDetectionDetails diff={displayedDiff} />
           <p className="text-xs text-slate-400">{!showArchivedHeatmap && liveDiff ? 'Live experimental recomputation' : 'Archived comparison metrics'} · {displayedDiff.preprocessing?.profile ?? 'Legacy preprocessing'}</p>

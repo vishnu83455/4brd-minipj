@@ -127,6 +127,12 @@ export function useCaptureSession(scope: string) {
     setError(null);
     setState((previous) => previous.scope === scope && previous.photos.some((photo) => photo.id === id) ? { ...previous, retakeId: id } : previous);
   };
+  const prepareFollowUp = () => {
+    if (!primary) return;
+    setError(null); setNextAngle(primary.angle);
+    const action = event(`Requested fresh same-angle follow-up (${primary.angle}) for ${primary.id}; preserve primary evidence`);
+    setState(previous => previous.scope === scope ? {...previous, retakeId:null, events:append(previous.events, action)} : previous);
+  };
   const cancelRetake = () => {
     setError(null);
     setState((previous) => previous.scope === scope ? { ...previous, retakeId: null } : previous);
@@ -146,14 +152,17 @@ export function useCaptureSession(scope: string) {
     setError(null);
   };
   const renameAngle = (id: string, angle: PhotoAngle) => {
-    setState((previous) => previous.scope === scope ? { ...previous, photos: previous.photos.map((photo) => photo.id === id ? { ...photo, angle } : photo) } : previous);
+    const before=photos.find(photo=>photo.id===id);
+    if(!before||before.angle===angle)return;
+    const action=event(`Changed angle of ${id} from ${before.angle} to ${angle}`);
+    setState((previous) => previous.scope === scope ? { ...previous, photos: previous.photos.map((photo) => photo.id === id ? { ...photo, angle } : photo), events:append(previous.events,action) } : previous);
   };
   const retryQuality = (id: string) => {
     setState((previous) => previous.scope === scope ? { ...previous, photos: previous.photos.map((photo) => photo.id === id ? { ...photo, quality: null, thumbnail: null, qualityError: null, revision: photo.revision + 1 } : photo) } : previous);
   };
   const clear = () => { setState(empty(scope)); setError(null); setNextAngle('Overview'); };
 
-  return { photos, primary, retake, bytes, error, nextAngle, setNextAngle, acquire, selectPrimary, requestRetake, cancelRetake, remove, renameAngle, retryQuality, clear, events: current.events };
+  return { photos, primary, retake, bytes, error, nextAngle, setNextAngle, acquire, selectPrimary, requestRetake, prepareFollowUp, cancelRetake, remove, renameAngle, retryQuality, clear, events: current.events };
 }
 export type CaptureSessionController = ReturnType<typeof useCaptureSession>;
 

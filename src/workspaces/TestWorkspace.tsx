@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
+import { FollowUpReviewPanel, useFollowUpReview } from '../components/FollowUpReview';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
@@ -30,6 +31,7 @@ function PhysicalBladeTest() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [threshold, setThreshold] = useState(34);
+  const followUp = useFollowUpReview(session, reference, result?.diff ?? null, threshold, 36);
   const supported = ['Fan blade', 'Compressor blade', 'Turbine blade'].includes(component);
   const camera = useLocalCamera(supported);
   const cameraActive = camera.status === 'active';
@@ -89,7 +91,7 @@ function PhysicalBladeTest() {
       {!supported ? <p className="text-amber-300 text-xs">Inspection for this component is not implemented.</p> : <>
         <div className="space-y-2 border border-[#223047] p-3">
           <p className="text-xs">Live camera — keep the camera and component fixture stationary between captures.</p>
-          <LocalCameraDeviceSelector camera={camera} disabled={busy || anyUploading} />
+          <LocalCameraDeviceSelector camera={camera} disabled={busy || anyUploading || followUp.pending} />
           <LocalCameraPreview camera={camera} />
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy || anyUploading || cameraStarting || cameraActive} onClick={startCamera} className="bg-sky-600 px-3 py-2 text-xs disabled:opacity-50">{cameraStarting ? 'Starting camera...' : 'Start webcam'}</button>
@@ -121,16 +123,17 @@ function PhysicalBladeTest() {
             </div>;
           })}
         </div>
-        <CaptureSessionGallery session={session} disabled={busy || anyUploading}
+        <CaptureSessionGallery session={session} disabled={busy || anyUploading || followUp.pending}
           onPrimaryChanged={() => { setResult(null); setQualityPair(null); setError(''); }}
           onClear={() => { setResult(null); setQualityPair(null); setError(''); }} />
-        <p className="text-xs text-slate-400">Only the primary inspection photograph is compared with the intact reference. Additional views are screened independently; no test photos are saved to inspection records. Clear the photo set before changing component type.</p>
+        <p className="text-xs text-slate-400">Distinct same-angle photographs are compared against the intact reference. After adding a fresh photo, run Compare physical images again. Other angles are screened independently; no test photos are saved to inspection records. Clear the photo set before changing component type.</p>
         <label className="block text-xs">Difference threshold: {threshold}
-          <input disabled={busy || anyUploading} type="range" min={14} max={80} step={2} value={threshold} onChange={e => {setThreshold(Number(e.target.value));setResult(null);}} className="block w-full accent-sky-500"/>
+          <input disabled={busy || anyUploading || followUp.pending} type="range" min={14} max={80} step={2} value={threshold} onChange={e => {setThreshold(Number(e.target.value));setResult(null);}} className="block w-full accent-sky-500"/>
         </label>
-        <button disabled={busy || anyUploading || !reference || !capture || Boolean(session.retake)} onClick={compare} className="bg-sky-600 px-4 py-2 text-xs disabled:opacity-50">{busy ? 'Processing...' : 'Compare physical images'}</button>
+        <button disabled={busy || anyUploading || followUp.pending || !reference || !capture || Boolean(session.retake)} onClick={compare} className="bg-sky-600 px-4 py-2 text-xs disabled:opacity-50">{busy ? 'Processing...' : 'Compare physical images'}</button>
         {error && <p role="alert" className="text-xs text-amber-300">{error}</p>}
         {qualityPair && <div className="grid gap-3 md:grid-cols-2"><ImageQualityCard title="Reference image quality" quality={qualityPair.reference} /><ImageQualityCard title="Inspection image quality" quality={qualityPair.capture} /></div>}
+        {session.primary && <FollowUpReviewPanel decision={followUp.decision} entries={followUp.entries} pending={followUp.pending} candidateCount={followUp.candidateCount} primary={result?.diff.classification} primaryAngle={session.primary.angle} request onRequest={session.prepareFollowUp} disabled={busy || anyUploading || followUp.pending} photos={session.photos} />}
         {result && <div className="space-y-2">
           <PixelDifferenceDetails diff={result.diff} />
           <DefectClassificationCard classification={result.diff.classification} />

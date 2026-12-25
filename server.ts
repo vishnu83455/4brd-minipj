@@ -6,6 +6,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { LOCAL_BLADE_ASSETS } from './src/constants/assets';
 import { inspectImageBytes, MAX_IMAGE_BYTES } from './src/utils/imageValidation';
+import { resolveEvidence, sameResolution } from './src/utils/evidenceResolution';
 import { isConsistentClassification } from './src/utils/defectClassifier';
 import { isConsistentHeatmap } from './src/utils/differenceHeatmap';
 import { isConsistentMappedBoxes } from './src/utils/defectBoxes';
@@ -39,6 +40,8 @@ import type {
   EngineSectionId,
   InspectionRecord,
   InspectionPhotoSet,
+  InspectionFollowUp,
+  FollowUpComparison,
   ArchivedInspectionPhoto,
   InspectionReviewDashboard,
   InspectionReviewSummary,
@@ -1437,6 +1440,7 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   let hasWarning = qualityMetrics.overallStatus === 'warning' || referenceQuality.overallStatus === 'warning';
   let reference: ReturnType<typeof archiveImage>;
   let heatmap: ReturnType<typeof archiveImage>;
+  let followUpEvidence: InspectionFollowUp;
   const prepared: Array<{ info: Omit<ArchivedInspectionPhoto, 'imageUrl'>; image: ReturnType<typeof archiveImage> }> = [];
   try {
     heatmap = archiveImage(req.body?.heatmapDataUrl, false);
@@ -1466,6 +1470,39 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
       prepared.push({ image, info: { id: photo.id, angle: photo.angle, source: photo.source, capturedAt: photo.capturedAt, revision: photo.revision, retakes: photo.retakes, quality: photo.quality, sha256: image.sha256, byteLength: image.buffer.length, captureMetadata } });
     }
     if (!ids.has(primaryPhotoId)) throw new Error('Primary photo is missing from the photo set.');
+    const primaryPhoto = prepared.find(item => item.info.id === primaryPhotoId)!;
+    const expected = prepared.filter(item => item.info.id !== primaryPhotoId && item.info.angle === primaryPhoto.info.angle);
+    const supplied = req.body?.followUp;
+    if (!supplied || !Array.isArray(supplied.comparisons) || supplied.comparisons.length !== expected.length) throw new Error('Every same-angle photograph must have a current follow-up outcome.');
+    const seen = new Set([primaryPhoto.image.sha256]);
+    const comparisons: FollowUpComparison[] = [];
+    for(let i=0;i<expected.length;i++){
+      const photo=expected[i],entry=supplied.comparisons[i];
+      if(!entry||entry.photoId!==photo.info.id)throw new Error('Follow-up comparisons must match the current same-angle photo set.');
+      const duplicate=seen.has(photo.image.sha256);
+      if(duplicate!== (entry.status==='duplicate'))throw new Error('Duplicate photo evidence differs from the declared comparison. Remove duplicate photos and recompute.');
+      seen.add(photo.image.sha256);
+      if(entry.status==='duplicate'||entry.status==='failed'){
+        if(typeof entry.reason!=='string'||!entry.reason.trim()||entry.reason.length>1000)throw new Error('A failed or duplicate follow-up must include a reason.');
+        comparisons.push({photoId:entry.photoId,status:entry.status,reason:entry.reason});
+        continue;
+      }
+      if(entry.status!=='completed')throw new Error('Invalid same-angle comparison outcome.');
+      const d=entry.diff,q=entry.quality,rq=entry.referenceQuality;
+      if(!d||!isConsistentQualityAssessment(q)||!isConsistentQualityAssessment(rq)||q.overallStatus==='fail'||rq.overallStatus==='fail'||
+        JSON.stringify(q)!==JSON.stringify(photo.info.quality)||JSON.stringify(rq)!==JSON.stringify(referenceQuality)||
+        !isAcceptedRegistration(d.alignment,d.analyzedWidth,d.analyzedHeight)||d.preprocessing?.profile!=='optical-preprocess-v1'||
+        d.preprocessing.width!==d.analyzedWidth||d.preprocessing.height!==d.analyzedHeight||
+        !isConsistentPixelDifference(d)||!isConsistentRegionDetection(d)||!isConsistentMappedBoxes(d)||!isConsistentHeatmap(d)||!isConsistentClassification(d,rq,q)||
+        d.preprocessing.referenceOriginal.width!==rq.width||d.preprocessing.referenceOriginal.height!==rq.height||
+        d.preprocessing.captureOriginal.width!==q.width||d.preprocessing.captureOriginal.height!==q.height||
+        d.thresholdUsed!==diffAnalysis.thresholdUsed||d.pixelDifference.minRegionPixels!==diffAnalysis.pixelDifference.minRegionPixels)throw new Error('Invalid or mismatched follow-up comparison; recompute with the same reference and detection settings.');
+      comparisons.push({photoId:entry.photoId,status:'completed',diff:d,quality:q,referenceQuality:rq});
+    }
+    const decision=resolveEvidence(diffAnalysis.classification,comparisons);
+    const referralReason=typeof supplied.referralReason==='string'?supplied.referralReason.trim():'';
+    if(!sameResolution(supplied.decision,decision)||referralReason.length>1000||(decision.requiresRetake?referralReason.length<10:referralReason.length!==0))throw new Error('Unresolved evidence requires a current manual-review referral reason, or independent same-angle corroboration.');
+    followUpEvidence={comparisons,decision,referralReason};
   } catch (error) {
     res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid evidence set.' }); return;
   }
@@ -1503,7 +1540,7 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     const photos = prepared.map(({ info, image }) => ({ ...info, imageUrl: snapshotPhoto(image, written) }));
     capturedImageUrl = photos.find((photo) => photo.id === primaryPhotoId)!.imageUrl;
     const heatmapEvidence = { imageUrl: snapshotPhoto(heatmap!, written), sha256: heatmap!.sha256, byteLength: heatmap!.buffer.length, primaryPhotoId, width: heatmap!.header.width, height: heatmap!.header.height, profile: 'direct-heatmap-v1' as const, archivedAt: now };
-    const manifest: InspectionPhotoSet = { primaryPhotoId, photos, heatmap: heatmapEvidence, history: history.map((e: any) => ({ id: e.id, time: e.time, text: e.text })), referenceSourceUrl, referenceSha256: reference!.sha256, referenceBytes: reference!.buffer.length, archivedAt: now };
+    const manifest: InspectionPhotoSet = { primaryPhotoId, photos, followUp: followUpEvidence!, heatmap: heatmapEvidence, history: history.map((e: any) => ({ id: e.id, time: e.time, text: e.text })), referenceSourceUrl, referenceSha256: reference!.sha256, referenceBytes: reference!.buffer.length, archivedAt: now };
     id = db.transaction(() => {
   const result = db
     .prepare(
@@ -1539,7 +1576,7 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
   const id = Number(result.lastInsertRowid);
   db.prepare('INSERT INTO inspection_photo_sets (inspection_id, submission_id, submitted_by, request_hash, manifest_json) VALUES (?, ?, ?, ?, ?)').run(id, submissionId, owner, requestHash, JSON.stringify(manifest));
   // Update component status to reflect new findings or active inspection
-  const nextComponentStatus = indicationsCount > 0 ? 'indications_flagged' : 'in_progress';
+  const nextComponentStatus = indicationsCount > 0 || followUpEvidence!.decision.requiresRetake || followUpEvidence!.decision.demoClass === 'damaged_candidate' ? 'indications_flagged' : 'in_progress';
   db.prepare('UPDATE components SET status = ? WHERE id = ?').run(nextComponentStatus, componentId);
 
   writeAuditLog(
@@ -1547,7 +1584,7 @@ app.post('/api/inspections', requireAuth(['technician', 'inspector', 'admin']), 
     'INSPECTION_RECORDED',
     'inspection',
     recordCode,
-    `Recorded ${inspectionType} for ${serialNumber} (Blade #${clampedBladeIndex}, ${photos.length} archived views, ${indicationsCount} indications).`
+    `Recorded ${inspectionType} for ${serialNumber} (Blade #${clampedBladeIndex}, ${photos.length} archived views, ${indicationsCount} primary indications, follow-up ${followUpEvidence!.decision.status}).`
   );
 
       return id;
@@ -1587,6 +1624,13 @@ app.post('/api/inspections/:id/review', requireAuth(['inspector', 'admin']), (re
     return;
   }
 
+  const manifestRow = db.prepare('SELECT manifest_json FROM inspection_photo_sets WHERE inspection_id=?').get(inspectionId) as {manifest_json:string}|undefined;
+  if(status==='approved'&&manifestRow){
+    try{
+      const manifest=JSON.parse(manifestRow.manifest_json) as InspectionPhotoSet;
+      if(manifest.followUp?.decision.requiresRetake){res.status(409).json({error:'Unresolved or conflicting photo evidence cannot be approved. Place on hold or reject, then create a new inspection with resolved evidence.'});return;}
+    }catch{res.status(409).json({error:'Inspection evidence manifest cannot be verified. Approval is blocked.'});return;}
+  }
   const now = new Date().toISOString();
   const reviewerLabel = `${req.authUser!.fullName} (${req.authUser!.badgeNumber})`;
 

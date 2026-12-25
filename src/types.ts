@@ -307,7 +307,24 @@ export interface ArchivedDifferenceHeatmap {
   profile: DifferenceHeatmapSummary['profile'];
   archivedAt: string;
 }
+export type FollowUpComparison =
+  | { photoId: string; status: 'completed'; diff: DifferenceAnalysisResult; quality: ImageQualityMetrics; referenceQuality: ImageQualityMetrics }
+  | { photoId: string; status: 'failed' | 'duplicate'; reason: string };
+export interface EvidenceResolution {
+  profile: 'multi-view-review-v1';
+  status: 'single_view_candidate' | 'corroborated_candidate' | 'retake_required' | 'conflicting' | 'inconclusive';
+  demoClass: DemoDefectClass;
+  requiresRetake: boolean;
+  comparedPhotoCount: number;
+  reasons: string[];
+}
+export interface InspectionFollowUp {
+  comparisons: FollowUpComparison[];
+  decision: EvidenceResolution;
+  referralReason: string;
+}
 export interface InspectionPhotoSet {
+  followUp?: InspectionFollowUp;
   heatmap?: ArchivedDifferenceHeatmap;
   primaryPhotoId: string;
   photos: ArchivedInspectionPhoto[];

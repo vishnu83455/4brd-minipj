@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Eye, FileText, ScanEye, Search } from 'lucide-react';
+import { RecordedFollowUp } from '../components/FollowUpReview';
 import { DefectClassificationCard } from '../components/DefectClassificationCard';
 import { DifferenceHeatmapViewer } from '../components/DifferenceHeatmapViewer';
 import { DefectBoxExplorer } from '../components/DefectBoxExplorer';
@@ -240,6 +241,7 @@ export function EvidenceExplorerWorkspace({
                 <EvidenceImage key={activeRecord.id + ':reference:' + activeRecord.referenceImageUrl} url={activeRecord.referenceImageUrl} label={`Reference for ${activeRecord.recordCode}`} />
               </div>
               {activeRecord.diffAnalysis.boxProfile && <details className="space-y-2 text-xs"><summary className="cursor-pointer text-sky-300">View archived defect boxes</summary><DefectBoxExplorer key={activeRecord.id} diff={activeRecord.diffAnalysis} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} /></details>}
+              <RecordedFollowUp followUp={activeRecord.photoSet?.followUp} primary={activeRecord.diffAnalysis.classification} photos={activeRecord.photoSet?.photos} primaryId={activeRecord.photoSet?.primaryPhotoId} />
               <DefectClassificationCard classification={activeRecord.diffAnalysis.classification} recorded />
               {activeRecord.photoSet?.heatmap ? <details className="space-y-2 text-xs"><summary className="cursor-pointer text-sky-300">View archived difference heatmap</summary><DifferenceHeatmapViewer key={activeRecord.id} diff={activeRecord.diffAnalysis} heatmapUrl={activeRecord.photoSet.heatmap.imageUrl} referenceUrl={activeRecord.referenceImageUrl} captureUrl={activeRecord.capturedImageUrl} archived={activeRecord.photoSet.heatmap} /></details> : <p className="text-xs text-slate-400">No stored heatmap derivative (legacy record).</p>}
               {evidenceIssues.filter((issue) => issue.inspectionId === activeRecord.id).map((issue) => (
