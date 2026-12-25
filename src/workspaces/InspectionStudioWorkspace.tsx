@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   Video,
   VideoOff,
 } from 'lucide-react';
+import { ImageQualityCard } from '../components/ImageQualityCard';
 import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera, type CameraFrame } from '../components/LocalCameraControls';
 import { LocalImageUpload, type UploadedImageInfo, type ValidatedLocalImage } from '../components/LocalImageUpload';
 import { OFFLINE_CALIBRATION_SAMPLES, REFERENCE_IMAGE_LIBRARY } from '../constants/assets';
@@ -19,9 +20,7 @@ import { generateBladePointCloudComparison, type DefectProfileType } from '../ut
 import type {
   AuthUser,
   ComponentRecord,
-  DifferenceAnalysisResult,
   EngineRecord,
-  ImageQualityMetrics,
   InspectionRecord,
 } from '../types';
 
@@ -120,10 +119,25 @@ export function InspectionStudioWorkspace({
   const [capturedFrameInfo, setCapturedFrameInfo] = useState<Omit<CameraFrame, 'dataUrl'> | null>(null);
 
   // Real-time CV analysis state
-  const [analyzing, setAnalyzing] = useState(false);
-  const [qualityMetrics, setQualityMetrics] = useState<ImageQualityMetrics | null>(null);
-  const [diffAnalysis, setDiffAnalysis] = useState<DifferenceAnalysisResult | null>(null);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
+  const [analysis, setAnalysis] = useState<{
+    reference: string; capture: string; revision: number;
+    result: Comparison | null; error: string | null; pending: boolean;
+  } | null>(null);
+  const [analysisRevision, setAnalysisRevision] = useState(0);
+  const [warningAcknowledgement, setWarningAcknowledgement] = useState<{ result: Comparison; reason: string } | null>(null);
+  const currentAnalysis = analysis && analysis.reference === referenceImageUrl &&
+    analysis.capture === capturedImageSrc && analysis.revision === analysisRevision ? analysis : null;
+  const result = currentAnalysis?.result ?? null;
+  const qualityMetrics = result?.quality ?? null;
+  const referenceQuality = result?.referenceQuality ?? null;
+  const qualityFailed = qualityMetrics?.overallStatus === 'fail' || referenceQuality?.overallStatus === 'fail';
+  const qualityWarned = qualityMetrics?.overallStatus === 'warning' || referenceQuality?.overallStatus === 'warning';
+  const warningReason = result && warningAcknowledgement?.result === result ? warningAcknowledgement.reason : '';
+  const qualityAccepted = !!result && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
+  const diffAnalysis = result && !qualityFailed ? result.diff : null;
+  const analyzing = Boolean(referenceImageUrl && capturedImageSrc && (!currentAnalysis || currentAnalysis.pending));
+  const analysisError = currentAnalysis?.error ?? null;
 
   // Save state
   const [saving, setSaving] = useState(false);
@@ -145,33 +159,25 @@ export function InspectionStudioWorkspace({
     }
   }, [preselectedComponentId, preselectedBladeIndex, components]);
 
-  // Run CV Quality + Reference Comparison whenever reference or captured image updates
-  const executeAnalysis = useCallback(async () => {
-    if (!referenceImageUrl || !capturedImageSrc) return;
-    setAnalyzing(true);
-    setAnalysisError(null);
-    try {
-      const result = await runFullVisualComparison(referenceImageUrl, capturedImageSrc, {
-        diffThreshold: 48,
-        minRegionPixels: 32,
-      });
-      setQualityMetrics(result.quality);
-      setDiffAnalysis(result.diff);
-    } catch (err) {
-      setAnalysisError(err instanceof Error ? err.message : 'Optical analysis failed.');
-    } finally {
-      setAnalyzing(false);
-    }
-  }, [referenceImageUrl, capturedImageSrc]);
-
+  // Each result is bound to the exact reference/capture pair and revision.
+  // Out-of-order or unmounted requests cannot overwrite newer analysis.
   useEffect(() => {
-    executeAnalysis();
-  }, [executeAnalysis]);
+    if (!referenceImageUrl || !capturedImageSrc) return;
+    let cancelled = false;
+    const key = { reference: referenceImageUrl, capture: capturedImageSrc, revision: analysisRevision };
+    setAnalysis({ ...key, result: null, error: null, pending: true });
+    setWarningAcknowledgement(null);
+    void runFullVisualComparison(referenceImageUrl, capturedImageSrc, { diffThreshold: 48, minRegionPixels: 32 })
+      .then((next) => { if (!cancelled) setAnalysis({ ...key, result: next, error: null, pending: false }); })
+      .catch((error) => { if (!cancelled) setAnalysis({ ...key, result: null, error: error instanceof Error ? error.message : 'Optical analysis failed.', pending: false }); });
+    return () => { cancelled = true; };
+  }, [referenceImageUrl, capturedImageSrc, analysisRevision]);
 
   const handleCaptureFromWebcam = () => {
     if (!webcamActive || saving) return;
     try {
       const { dataUrl, ...frameInfo } = camera.captureFrame();
+      setAnalysisRevision((previous) => previous + 1);
       setCapturedImageSrc(dataUrl);
       setCapturedFrameInfo(frameInfo);
       setCapturedSource('webcam');
@@ -187,6 +193,7 @@ export function InspectionStudioWorkspace({
   };
 
   const handleValidatedUpload = ({ dataUrl, ...fileInfo }: ValidatedLocalImage) => {
+    setAnalysisRevision((previous) => previous + 1);
     setCapturedImageSrc(dataUrl);
     setCapturedSource('upload');
     setUploadedFileInfo(fileInfo);
@@ -234,7 +241,9 @@ export function InspectionStudioWorkspace({
       setSaveError('Acquire an image in the selected capture mode before saving. The preview is from a different source.');
       return;
     }
-    if (!qualityMetrics || !diffAnalysis) {
+    if (qualityFailed) { setSaveError('Image quality failed. Retake or replace the affected image before saving.'); return; }
+    if (qualityWarned && warningReason.trim().length < 5) { setSaveError('Record a reason for continuing with the quality warning.'); return; }
+    if (!qualityAccepted || !qualityMetrics || !referenceQuality || !diffAnalysis || analyzing) {
       setSaveError('Wait for optical quality validation to finish before saving.');
       return;
     }
@@ -284,6 +293,9 @@ export function InspectionStudioWorkspace({
             cameraStationId,
             workOrderRef,
             technicianNotes: technicianNotes.trim(),
+            referenceQuality,
+            qualityWarningAcknowledged: qualityWarned,
+            qualityWarningReason: qualityWarned ? warningReason.trim() : '',
           },
           qualityMetrics,
           diffAnalysis,
@@ -614,6 +626,7 @@ export function InspectionStudioWorkspace({
                         key={sample.id}
                         type="button"
                         onClick={() => {
+                          setAnalysisRevision((previous) => previous + 1);
                           setCapturedImageSrc(sample.imageUrl);
                           setCapturedSource('sample');
                           setUploadedFileInfo(null);
@@ -750,64 +763,21 @@ export function InspectionStudioWorkspace({
           {analysisError && (
             <div className="mt-3 border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
               {analysisError}
+              <button type="button" onClick={() => setAnalysisRevision((previous) => previous + 1)} className="ml-2 underline">Retry assessment</button>
             </div>
           )}
 
           {qualityMetrics && (
             <div className="mt-3 space-y-3 text-xs">
-              <div className="border border-[#223047] bg-[#0b1220] p-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-slate-300">Optical Quality Gate</span>
-                  <span
-                    className={`font-mono font-semibold ${
-                      qualityMetrics.overallStatus === 'pass'
-                        ? 'text-emerald-400'
-                        : qualityMetrics.overallStatus === 'warning'
-                          ? 'text-amber-400'
-                          : 'text-rose-400'
-                    }`}
-                  >
-                    {qualityMetrics.overallStatus === 'pass'
-                      ? '● PASS'
-                      : qualityMetrics.overallStatus === 'warning'
-                        ? '▲ WARNING'
-                        : '✖ FAIL'}
-                  </span>
-                </div>
-
-                <div className="mt-2.5 space-y-1.5 font-mono text-[11px]">
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Resolution</span>
-                    <span className={qualityMetrics.checks.resolutionOk ? 'text-slate-200' : 'text-rose-400'}>
-                      {qualityMetrics.width}×{qualityMetrics.height}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Laplacian Sharpness</span>
-                    <span className={qualityMetrics.checks.sharpnessOk ? 'text-emerald-400' : 'text-rose-400'}>
-                      {qualityMetrics.sharpnessVariance}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Mean Brightness</span>
-                    <span className={qualityMetrics.checks.brightnessOk ? 'text-slate-200' : 'text-amber-400'}>
-                      {qualityMetrics.meanBrightness} / 255
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Contrast StdDev</span>
-                    <span className={qualityMetrics.checks.contrastOk ? 'text-slate-200' : 'text-amber-400'}>
-                      {qualityMetrics.contrastStdDev}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Specular Glare</span>
-                    <span className={qualityMetrics.checks.glareOk ? 'text-emerald-400' : 'text-rose-400'}>
-                      {qualityMetrics.glarePercent}%
-                    </span>
-                  </div>
-                </div>
-              </div>
+              <ImageQualityCard title="Captured image quality" quality={qualityMetrics} />
+              {referenceQuality && <ImageQualityCard title="Reference image quality" quality={referenceQuality} />}
+              {qualityFailed && <p role="alert" className="border border-rose-500/40 bg-rose-950/20 p-3 text-rose-300">Comparison and normal evidence save are blocked until the failed image is retaken or replaced.</p>}
+              {!qualityFailed && qualityWarned && result && (
+                <label className="block space-y-1 border border-amber-500/40 bg-amber-950/20 p-3 text-amber-200">
+                  Quality warning: record why continuing is appropriate after visually checking both images.
+                  <textarea rows={3} maxLength={1000} value={warningReason} onChange={(event) => setWarningAcknowledgement({ result, reason: event.target.value })} placeholder="Verified visible detail; explain remaining warning…" className="block w-full border border-[#223047] bg-[#080d16] p-2 text-slate-100" />
+                </label>
+              )}
 
               {diffAnalysis && (
                 <div className="border border-[#223047] bg-[#0b1220] p-3">
@@ -886,7 +856,7 @@ export function InspectionStudioWorkspace({
             <button
               type="button"
               onClick={handleSaveEvidence}
-              disabled={saving || analyzing || uploadBusy || capturedSource !== captureMode}
+              disabled={saving || analyzing || uploadBusy || capturedSource !== captureMode || !qualityAccepted}
               className="flex w-full items-center justify-center gap-2 border border-sky-500 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
