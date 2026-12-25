@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE } from '../utils/imageValidation';
 
 export type LocalCameraStatus = 'idle' | 'starting' | 'active' | 'error';
 type DeviceListStatus = 'checking' | 'ready' | 'unavailable' | 'error';
@@ -22,7 +23,6 @@ export interface CameraFrame {
 }
 
 const FRAME_FRESHNESS_MS = 2000;
-const MAX_CAPTURE_BYTES = 10 * 1024 * 1024;
 
 function describeCameraError(error: unknown): string {
   const name = error instanceof Error ? error.name : '';
@@ -266,6 +266,9 @@ export function useLocalCamera(enabled = true) {
       throw new Error('No recent camera frame is available. Wait for a live preview and retry.');
     }
     const width = video.videoWidth, height = video.videoHeight;
+    if (width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || width * height > MAX_IMAGE_PIXELS) {
+      throw new Error('Camera frame exceeds the local image dimension limit. Stop the preview and select a lower resolution.');
+    }
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -277,7 +280,7 @@ export function useLocalCamera(enabled = true) {
     if (!dataUrl.startsWith('data:image/jpeg;base64,')) throw new Error('Camera frame could not be encoded.');
     const encoded = dataUrl.slice(dataUrl.indexOf(',') + 1);
     const encodedBytes = Math.floor(encoded.length * 3 / 4) - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0);
-    if (encodedBytes < 16 || encodedBytes > MAX_CAPTURE_BYTES) {
+    if (encodedBytes < 16 || encodedBytes > MAX_IMAGE_BYTES) {
       throw new Error('Frame exceeds the local upload limit or could not be encoded. Stop the camera and choose a lower resolution.');
     }
     return { dataUrl, width, height, capturedAt: new Date().toISOString(), deviceLabel: track.label || 'Selected camera', encodedBytes };
