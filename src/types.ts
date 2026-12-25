@@ -208,6 +208,26 @@ export interface HealthMonitorState {
   checkedAt: string | null;
 }
 
+export interface BladeProgress {
+  bladeCount: number;
+  inspectedBlades: number;
+  remainingBlades: number;
+  approvedBlades: number;
+  pendingReviewBlades: number;
+  holdBlades: number;
+  rejectedBlades: number;
+  coveragePercent: number;
+}
+
+export interface EngineProgress extends BladeProgress {
+  engineId: number;
+  engineSerial: string;
+  modelCode: string;
+  activeComponents: number;
+  coveredComponents: number;
+  retiredComponents: number;
+}
+
 export interface DashboardPayload {
   counts: {
     registeredEngines: number;
@@ -217,15 +237,15 @@ export interface DashboardPayload {
     indicationsRequiringReview: number;
   };
   systemStatus: WorkstationHealth;
-  componentStatus: Array<{
+  engineProgress: EngineProgress[];
+  componentStatus: Array<BladeProgress & {
     componentId: number;
-    lifecycleStatus?: 'active' | 'retired';
+    lifecycleStatus: 'active' | 'retired';
+    engineId: number;
     componentCode: string;
     name: string;
     section: EngineSectionId;
     engineSerial: string;
-    bladeCount: number;
-    inspectedBlades: number;
     totalRecords: number;
     pendingRecords: number;
     indicationsCount: number;
