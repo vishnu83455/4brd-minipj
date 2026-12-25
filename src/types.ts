@@ -190,6 +190,24 @@ export interface AuditLogRecord {
   createdAt: string;
 }
 
+export interface WorkstationHealth {
+  serverStatus: 'online';
+  databaseConnected: boolean;
+  databasePath: string;
+  offlineMode: boolean;
+  localUploadsCount: number | null;
+  evidenceStorageAccessible: boolean;
+  serverTimestamp: string;
+  port: number;
+  uptimeSeconds: number;
+}
+
+export interface HealthMonitorState {
+  status: 'checking' | 'reachable' | 'unreachable';
+  snapshot: WorkstationHealth | null;
+  checkedAt: string | null;
+}
+
 export interface DashboardPayload {
   counts: {
     registeredEngines: number;
@@ -198,16 +216,10 @@ export interface DashboardPayload {
     pendingReviews: number;
     indicationsRequiringReview: number;
   };
-  systemStatus: {
-    serverStatus: 'online';
-    databaseConnected: boolean;
-    databasePath: string;
-    offlineMode: boolean;
-    localUploadsCount: number;
-    serverTimestamp: string;
-  };
+  systemStatus: WorkstationHealth;
   componentStatus: Array<{
     componentId: number;
+    lifecycleStatus?: 'active' | 'retired';
     componentCode: string;
     name: string;
     section: EngineSectionId;
