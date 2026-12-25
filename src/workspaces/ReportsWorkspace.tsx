@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Download, FileText } from 'lucide-react';
 import { apiRequest } from '../utils/api';
-import { exportInspectionPdfReport } from '../utils/pdfReport';
+import { prepareInspectionPdfReport, downloadInspectionPdfReport } from '../utils/pdfReport';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 import type { AuthUser, InspectionRecord, ReportLogRecord } from '../types';
 
@@ -42,27 +42,23 @@ export function ReportsWorkspace({
 
     setGenerating(true);
     try {
-      let reportCode = `RPT-4BRD-${String(reports.length + 1).padStart(4, '0')}`;
-      const operatorLabel = authUser
-        ? `${authUser.fullName} (${authUser.badgeNumber})`
-        : 'Local Workstation Preview Operator';
-
-      if (authToken && authUser) {
-        const logged = await apiRequest<{ reportCode: string }>('/api/reports', {
-          method: 'POST',
-          token: authToken,
-          body: { inspectionId: selectedInspection.id },
-        });
-        reportCode = logged.reportCode;
-        onReportGenerated();
+      if (!authToken || !authUser) {
+        onRequestSignIn();
+        return;
       }
-
-      exportInspectionPdfReport(selectedInspection, reportCode, operatorLabel);
-      setStatusMessage(
-        authUser
-          ? `PDF report ${reportCode} exported locally and archived to SQLite report log.`
-          : `PDF report ${reportCode} exported locally. Sign in to record export in the SQLite audit log.`
-      );
+      const doc = await prepareInspectionPdfReport(selectedInspection, authToken);
+      const logged = await apiRequest<Pick<ReportLogRecord, 'reportCode' | 'generatedBy' | 'createdAt'>>('/api/reports', {
+        method: 'POST',
+        token: authToken,
+        body: {
+          inspectionId: selectedInspection.id,
+          expectedDisposition: selectedInspection.status,
+          expectedReviewedAt: selectedInspection.reviewedAt,
+        },
+      });
+      onReportGenerated();
+      downloadInspectionPdfReport(doc, selectedInspection.recordCode, logged.reportCode, logged.generatedBy, logged.createdAt);
+      setStatusMessage(`PDF download requested for ${logged.reportCode}. The export event is recorded in the local report registry.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'PDF report generation failed.');
     } finally {
@@ -78,7 +74,7 @@ export function ReportsWorkspace({
             Maintenance Inspection Reports (Offline PDF)
           </h1>
           <p className="text-xs text-slate-400">
-            Generate structured local PDF dossiers with non-certification notice, quality validation, CV indications, and inspector sign-off block
+            Export local PDF dossiers with archived photos, mapped indications, classification, heatmap, retake history and recorded inspector disposition.
           </p>
         </div>
         {!authUser && (
@@ -87,7 +83,7 @@ export function ReportsWorkspace({
             onClick={onRequestSignIn}
             className="border border-[#223047] bg-[#151f30] px-3 py-1.5 text-xs text-slate-200 hover:border-sky-500/60"
           >
-            Sign In to Log Exports
+            Sign In to Export Reports
           </button>
         )}
       </div>
@@ -120,7 +116,7 @@ export function ReportsWorkspace({
               className="flex items-center gap-2 border border-sky-500 bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50 whitespace-nowrap"
             >
               <Download className="h-4 w-4" />
-              {generating ? 'Generating PDF...' : 'Generate & Download PDF Report'}
+              {generating ? 'Preparing verified evidence...' : 'Generate & Download PDF Report'}
             </button>
           </div>
 
@@ -177,11 +173,22 @@ export function ReportsWorkspace({
                 </div>
               </div>
 
+              <div className="space-y-2 border-t border-[#1b293f] pt-2.5 text-[11px] text-slate-300">
+                <div>Primary classification: <span className="text-slate-100">{selectedInspection.diffAnalysis.classification?.demoClass.replace(/_/g, ' ') ?? 'Not recorded'}</span></div>
+                <div>Combined evidence: <span className="text-slate-100">{selectedInspection.photoSet?.followUp?.decision.status.replace(/_/g, ' ') ?? 'Not recorded'}</span></div>
+                <div>Archived photographs: {selectedInspection.photoSet?.photos.length ?? 0} · Heatmap: {selectedInspection.photoSet?.heatmap ? 'Archived' : 'Not recorded'} · History events: {selectedInspection.photoSet?.history.length ?? 0}</div>
+                {selectedInspection.photoSet?.followUp?.decision.requiresRetake && (
+                  <div className="border border-amber-500/40 bg-amber-500/10 p-2 text-amber-300">Unresolved evidence: additional capture or review required. Report export does not constitute approval.</div>
+                )}
+                {!selectedInspection.photoSet && <div className="text-amber-300">Legacy evidence: archived integrity metadata is unavailable.</div>}
+                <div className="text-slate-400">Classification is an unvalidated prototype heuristic. Missing or altered archived evidence stops export.</div>
+              </div>
+
               <div className="border-t border-[#1b293f] pt-2.5 text-[11px] text-slate-300">
                 <span className="font-semibold text-slate-400">Inspector Review: </span>
                 {selectedInspection.reviewedBy
                   ? `${selectedInspection.reviewedBy} — ${selectedInspection.reviewNotes}`
-                  : 'Pending Certified Inspector sign-off.'}
+                  : 'Pending inspector review.'}
               </div>
             </div>
           )}

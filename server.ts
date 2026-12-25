@@ -1702,11 +1702,19 @@ app.get('/api/reports', requireAuth(), (_req, res) => {
 
 app.post('/api/reports', requireAuth(['technician', 'inspector', 'admin']), (req: AuthedRequest, res) => {
   const inspectionId = Number(req.body?.inspectionId);
-  const existing = db.prepare('SELECT id, record_code, status FROM inspections WHERE id = ?').get(inspectionId) as
-    | { id: number; record_code: string; status: string }
+  const existing = db.prepare('SELECT id, record_code, status, reviewed_at FROM inspections WHERE id = ?').get(inspectionId) as
+    | { id: number; record_code: string; status: string; reviewed_at: string | null }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Inspection record not found.' });
+    return;
+  }
+
+  // Reject a stale dossier if review changed while its evidence pages were prepared.
+  if (req.body?.expectedDisposition !== undefined &&
+      (req.body.expectedDisposition !== existing.status ||
+       (req.body.expectedReviewedAt ?? null) !== existing.reviewed_at)) {
+    res.status(409).json({ error: 'Inspection disposition changed during export. Refresh the inspection and generate again.' });
     return;
   }
 
@@ -1721,7 +1729,7 @@ app.post('/api/reports', requireAuth(['technician', 'inspector', 'admin']), (req
     )
     .run(reportCode, inspectionId, actor, existing.status, now);
 
-  writeAuditLog(req.authUser!.username, 'REPORT_GENERATED', 'report', reportCode, `Generated local PDF report for ${existing.record_code}.`);
+  writeAuditLog(req.authUser!.username, 'REPORT_GENERATED', 'report', reportCode, `Registered local PDF export for ${existing.record_code}.`);
 
   res.status(201).json({
     id: Number(result.lastInsertRowid),
