@@ -127,7 +127,13 @@ export function InspectorReviewWorkspace({
                 <button
                   key={rec.id}
                   type="button"
+                  disabled={submitting}
                   onClick={() => {
+                    if (rec.id !== activeRecord?.id) {
+                      setReviewNotes('');
+                      setAcknowledgedDisclaimer(false);
+                      setDisposition('approved');
+                    }
                     setActiveId(rec.id);
                     setError(null);
                     setSuccessMsg(null);
