@@ -9,7 +9,7 @@ import {
   YAxis,
 } from 'recharts';
 import { ArrowRight, RefreshCw } from 'lucide-react';
-import type { BladeProgress, DashboardPayload, HealthMonitorState, MaintenanceDashboard, MaintenanceDeadlineStatus, WorkspaceId } from '../types';
+import type { BladeProgress, DashboardPayload, HealthMonitorState, MaintenanceDashboard, MaintenanceDeadlineStatus, InspectionReviewDashboard, InspectionStatus, WorkspaceId } from '../types';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 
 interface OverviewWorkspaceProps {
@@ -123,6 +123,129 @@ function MaintenanceDeadlines({ maintenance, onOpen }: {
   );
 }
 
+type ReviewFilter = 'all' | 'open' | 'overdue' | 'critical' | InspectionStatus;
+
+const REVIEW_STATUS_TONES: Record<InspectionStatus, string> = {
+  pending_review: 'text-sky-300',
+  hold: 'text-amber-300',
+  approved: 'text-emerald-400',
+  rejected: 'text-rose-400',
+};
+
+function InspectionReviewMonitor({ reviews, onOpen, onViewAll }: {
+  reviews: InspectionReviewDashboard;
+  onOpen: (inspectionId: number) => void;
+  onViewAll: () => void;
+}) {
+  const [filter, setFilter] = useState<ReviewFilter>('open');
+  const [engine, setEngine] = useState('all');
+  const [page, setPage] = useState(0);
+  const pageSize = 10;
+  const engineOptions = Array.from(new Map(reviews.records.map((record) => [String(record.engineId), record.engineSerial])));
+  const selectedEngine = engineOptions.some(([id]) => id === engine) ? engine : 'all';
+  const openCount = reviews.counts.pending_review + reviews.counts.hold;
+  const tiles: Array<{ filter: ReviewFilter; label: string; value: number; tone: string }> = [
+    { filter: 'open', label: 'Open review records', value: openCount, tone: 'text-slate-100' },
+    { filter: 'pending_review', label: 'Pending review', value: reviews.counts.pending_review, tone: 'text-sky-300' },
+    { filter: 'hold', label: 'Engineering hold', value: reviews.counts.hold, tone: 'text-amber-300' },
+    { filter: 'approved', label: 'Approved records', value: reviews.counts.approved, tone: 'text-emerald-400' },
+    { filter: 'rejected', label: 'Rejected records', value: reviews.counts.rejected, tone: 'text-rose-400' },
+    { filter: 'overdue', label: 'Overdue pending', value: reviews.overduePendingRecords, tone: 'text-rose-400' },
+    { filter: 'critical', label: 'Open with critical flags', value: reviews.openCriticalRecords, tone: 'text-rose-400' },
+    { filter: 'all', label: 'All records', value: reviews.records.length, tone: 'text-slate-100' },
+  ];
+  const visible = reviews.records.filter((record) => {
+    if (selectedEngine !== 'all' && String(record.engineId) !== selectedEngine) return false;
+    const isOpen = record.status === 'pending_review' || record.status === 'hold';
+    switch (filter) {
+      case 'all': return true;
+      case 'open': return isOpen;
+      case 'overdue': return record.overdue;
+      case 'critical': return isOpen && record.criticalIndications > 0;
+      default: return record.status === filter;
+    }
+  });
+  const pages = Math.max(1, Math.ceil(visible.length / pageSize));
+  const currentPage = Math.min(page, pages - 1);
+  const rows = visible.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
+  const formatDate = (value: string | null) => {
+    if (!value || !Number.isFinite(Date.parse(value))) return 'Unknown';
+    return new Date(value).toLocaleString();
+  };
+  const formatAge = (hours: number | null) => hours === null ? 'Unknown' :
+    hours < 1 ? 'Under 1 h' : `${Math.floor(hours / 24)}d ${Math.floor(hours % 24)}h`;
+  return (
+    <section className="border border-[#223047] bg-[#0f1724]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#223047] px-4 py-3">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-100">Inspection &amp; Review Monitoring</h2>
+          <p className="mt-1 text-xs text-slate-400">Record-level review status · includes historical inspection records · as of {formatDate(reviews.asOf)}</p>
+        </div>
+        <button type="button" onClick={onViewAll} className="text-xs text-sky-400 hover:text-sky-300">Open Inspector Review</button>
+      </div>
+      <div className="grid grid-cols-2 gap-2 border-b border-[#223047] p-4 md:grid-cols-4 xl:grid-cols-8">
+        {tiles.map((tile) => (
+          <button type="button" key={tile.filter} aria-pressed={filter === tile.filter} onClick={() => { setFilter(tile.filter); setPage(0); }} className={`border p-3 text-left ${filter === tile.filter ? 'border-sky-500' : 'border-[#223047]'}`}>
+            <div className="text-xs text-slate-400">{tile.label}</div>
+            <div className={`mt-1 font-mono text-xl font-semibold ${tile.tone}`}>{tile.value}</div>
+          </button>
+        ))}
+      </div>
+      {(reviews.openCriticalRecords > 0 || reviews.overduePendingRecords > 0 || reviews.openIncompleteSeverityRecords > 0 || reviews.openUnknownAgeRecords > 0) && (
+        <div className="space-y-1 border-b border-[#223047] px-4 py-3 text-xs" role="status">
+          {reviews.openCriticalRecords > 0 && <p className="text-rose-300">{reviews.openCriticalIndications} algorithm-reported critical indication(s) across {reviews.openCriticalRecords} open record(s). Human verification required.</p>}
+          {reviews.overduePendingRecords > 0 && <p className="text-amber-300">{reviews.overduePendingRecords} pending record(s) have reached or exceeded the {reviews.pendingReviewTargetHours}-hour review target.</p>}
+          {reviews.openIncompleteSeverityRecords > 0 && <p className="text-amber-300">{reviews.openIncompleteSeverityRecords} open record(s) contain incomplete or inconsistent indication severity data; critical counts may be partial.</p>}
+          {reviews.openUnknownAgeRecords > 0 && <p className="text-amber-300">{reviews.openUnknownAgeRecords} open record(s) have unavailable age information.</p>}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#223047] px-4 py-2.5 text-xs text-slate-300">
+        <span>{visible.length} matching records · totals above are all-engine counts</span>
+        <label className="flex items-center gap-2">Engine
+          <select value={selectedEngine} onChange={(event) => { setEngine(event.target.value); setPage(0); }} className="border border-[#223047] bg-[#151f30] px-2 py-1.5 text-slate-100">
+            <option value="all">All engines</option>
+            {engineOptions.map(([id, serial]) => <option key={id} value={id}>{serial}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-[#223047] bg-[#0b1220] text-slate-400">
+            <tr>{['Record / technician', 'Engine / component', 'Disposition', 'Timing', 'Indications', 'Action'].map((label) => <th key={label} scope="col" className="whitespace-nowrap px-4 py-2 font-medium">{label}</th>)}</tr>
+          </thead>
+          <tbody className="divide-y divide-[#1b293f]">
+            {rows.map((record) => (
+              <tr key={record.inspectionId} className="hover:bg-[#151f30]/70">
+                <td className="px-4 py-3"><div className="font-mono font-semibold text-sky-300">{record.recordCode}</div><div className="mt-1 text-slate-300">{record.technicianName}</div><div className="mt-1 text-slate-400">{record.captureSource === 'calibration_sample' ? 'Calibration sample' : record.captureSource === 'unknown' ? 'Capture source unknown' : record.captureSource === 'webcam' ? 'Webcam capture' : 'Uploaded image'}</div></td>
+                <td className="px-4 py-3"><div className="font-mono text-slate-100">{record.engineSerial}</div><div className="mt-1 text-slate-300">{record.componentCode} · {record.componentName}</div><div className="mt-1 text-slate-400">Blade slot {record.bladeIndex}</div></td>
+                <td className="px-4 py-3"><div className={`font-medium ${REVIEW_STATUS_TONES[record.status]}`}>{formatInspectionStatusLabel(record.status)}</div>{record.overdue && <div className="mt-1 font-medium text-rose-400">Review target overdue</div>}{record.reviewedBy && <div className="mt-1 text-slate-400">{record.reviewedBy}</div>}</td>
+                <td className="px-4 py-3 text-slate-300">
+                  {record.status === 'pending_review' ? <><div>Queue age: {formatAge(record.ageHours)}</div><div className="mt-1 text-slate-400">Target: {formatDate(record.reviewDeadlineAt)}</div></> :
+                    record.status === 'hold' ? <><div>Since last hold: {formatAge(record.ageHours)}</div><div className="mt-1 text-slate-400">Last disposition: {formatDate(record.reviewedAt)}</div></> :
+                    <div>Reviewed: {formatDate(record.reviewedAt)}</div>}
+                  <div className="mt-1 text-slate-400">Created: {formatDate(record.createdAt)}</div>
+                </td>
+                <td className="px-4 py-3"><div className="font-mono text-slate-200">{record.reportedIndications} reported</div><div className={record.criticalIndications > 0 ? 'mt-1 font-semibold text-rose-400' : 'mt-1 text-slate-400'}>{record.criticalIndications} critical {record.severityDataIncomplete ? '(partial / unknown)' : 'flagged'}</div></td>
+                <td className="whitespace-nowrap px-4 py-3"><button type="button" onClick={() => onOpen(record.inspectionId)} className="text-sky-400 hover:text-sky-300">Open record</button></td>
+              </tr>
+            ))}
+            {rows.length === 0 && <tr><td colSpan={6} className="px-4 py-6 text-center text-slate-400">No inspection records match this view.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#223047] px-4 py-3 text-[11px] text-slate-400">
+        <span>Pending review target: {reviews.pendingReviewTargetHours} hours from record creation. Holds have no automatic release or deadline.</span>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => setPage(currentPage - 1)} disabled={currentPage === 0} className="border border-[#223047] px-2 py-1 text-slate-200 disabled:opacity-40">Previous</button>
+          <span>Page {currentPage + 1} of {pages}</span>
+          <button type="button" onClick={() => setPage(currentPage + 1)} disabled={currentPage >= pages - 1} className="border border-[#223047] px-2 py-1 text-slate-200 disabled:opacity-40">Next</button>
+        </div>
+      </div>
+      <p className="border-t border-[#223047] px-4 py-2.5 text-[11px] text-slate-400">Review counts describe recorded dispositions, not current blade coverage or airworthiness. Automated severity is decision support, not a confirmed defect diagnosis.</p>
+    </section>
+  );
+}
+
 export function OverviewWorkspace({
   dashboard,
   health,
@@ -207,7 +330,7 @@ export function OverviewWorkspace({
     { label: 'Registered Engines', value: counts.registeredEngines, unit: 'UNITS', tone: 'text-slate-100' },
     { label: 'Registered Components', value: counts.registeredComponents, unit: 'ASSEMBLIES', tone: 'text-slate-100' },
     { label: 'Total Inspection Records', value: counts.totalInspections, unit: 'RECORDS', tone: 'text-sky-300' },
-    { label: 'Pending Inspector Reviews', value: counts.pendingReviews, unit: 'OPEN QUEUE', tone: counts.pendingReviews > 0 ? 'text-amber-300' : 'text-emerald-300' },
+    { label: 'Open Inspector Reviews', value: counts.pendingReviews, unit: 'OPEN QUEUE', tone: counts.pendingReviews > 0 ? 'text-amber-300' : 'text-emerald-300' },
     { label: 'Indications Requiring Review', value: counts.indicationsRequiringReview, unit: 'FLAGGED', tone: counts.indicationsRequiringReview > 0 ? 'text-rose-300' : 'text-emerald-300' },
   ];
 
@@ -312,6 +435,8 @@ export function OverviewWorkspace({
       </section>
 
       <MaintenanceDeadlines maintenance={dashboard.maintenance} onOpen={(componentId) => onNavigate('engine-explorer', { componentId })} />
+
+      <InspectionReviewMonitor reviews={dashboard.reviews} onOpen={(inspectionId) => onNavigate('inspector-review', { inspectionId })} onViewAll={() => onNavigate('inspector-review')} />
 
       {/* Middle Row: Inspection History Chart + Local System Status */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
