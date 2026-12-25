@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { CheckCircle2, ClipboardCheck, ShieldAlert } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { ImageQualityCard } from '../components/ImageQualityCard';
 import { formatInspectionStatusLabel } from '../utils/coverageMath';
 import type { AuthUser, InspectionRecord, InspectionStatus } from '../types';
 
@@ -232,7 +233,7 @@ export function InspectorReviewWorkspace({
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 <div className="border border-[#223047] bg-[#0b1220] p-2.5">
                   <div className="text-[11px] text-slate-400">Optical Quality</div>
-                  <div className="mt-0.5 font-mono text-xs font-semibold text-emerald-400 uppercase">
+                  <div className={`mt-0.5 font-mono text-xs font-semibold uppercase ${activeRecord.qualityMetrics.overallStatus === 'pass' ? 'text-emerald-400' : activeRecord.qualityMetrics.overallStatus === 'warning' ? 'text-amber-300' : 'text-rose-400'}`}>
                     {activeRecord.qualityMetrics.overallStatus} (Var {activeRecord.qualityMetrics.sharpnessVariance})
                   </div>
                 </div>
@@ -255,6 +256,13 @@ export function InspectorReviewWorkspace({
                   </div>
                 </div>
               </div>
+
+              <details className="space-y-2 border border-[#223047] bg-[#0b1220] p-3 text-xs">
+                <summary className="cursor-pointer font-medium text-slate-200">Recorded image quality details</summary>
+                <ImageQualityCard title="Captured image quality" quality={activeRecord.qualityMetrics} />
+                {activeRecord.metadata?.referenceQuality ? <ImageQualityCard title="Reference image quality" quality={activeRecord.metadata.referenceQuality} /> : <p className="text-slate-400">Reference assessment not recorded (legacy record).</p>}
+              </details>
+              {activeRecord.metadata?.qualityWarningAcknowledged && <div className="space-y-1 border border-amber-500/40 bg-amber-950/20 p-3 text-xs text-amber-200"><p className="font-semibold">Operator continued with a quality warning</p><p className="break-words">{activeRecord.metadata.qualityWarningReason || 'Reason not recorded.'}</p></div>}
 
               {activeRecord.reviewedBy && (
                 <div className="border border-[#223047] bg-[#0b1220] p-3 text-xs">
