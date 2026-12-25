@@ -85,7 +85,8 @@ export async function runFullVisualComparison(
   diffOptions?: DiffOptions,
   qualityThresholds: QualityThresholds = DEFAULT_QUALITY_THRESHOLDS,
   profile: 'optical-preprocess-v1' | 'legacy-stretch' = 'optical-preprocess-v1',
-  alignmentProfile: 'rigid-v1' | 'legacy-translation' = 'rigid-v1'
+  alignmentProfile: 'rigid-v1' | 'legacy-translation' = 'rigid-v1',
+  pixelProfile: 'direct-pixel-v1' | 'legacy-delta' = 'direct-pixel-v1'
 ): Promise<{
   quality: ImageQualityMetrics;
   referenceQuality: ImageQualityMetrics;
@@ -111,7 +112,8 @@ export async function runFullVisualComparison(
     capBuf.width,
     capBuf.height,
     diffOptions,
-    registration
+    registration,
+    pixelProfile
   );
 
   const heatmapDataUrl = rgbaBufferToDataUrl(heatmapRgba, capBuf.width, capBuf.height);

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
+import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
 import { ImageQualityCard } from '../components/ImageQualityCard';
 import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera, type CameraFrame } from '../components/LocalCameraControls';
@@ -127,6 +128,7 @@ function PhysicalBladeTest() {
         {error && <p role="alert" className="text-xs text-amber-300">{error}</p>}
         {qualityPair && <div className="grid gap-3 md:grid-cols-2"><ImageQualityCard title="Reference image quality" quality={qualityPair.reference} /><ImageQualityCard title="Inspection image quality" quality={qualityPair.capture} /></div>}
         {result && <div className="space-y-2">
+          <PixelDifferenceDetails diff={result.diff} />
           <PreprocessingDetails diff={result.diff} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes />
           <p className="text-xs">Image quality: {result.quality.overallStatus} · SSIM: {(result.diff.ssimScore*100).toFixed(2)}% · Localized regions: {result.diff.indications.length} · Changed pixels: {result.diff.changedPixelPercent}%</p>
           <p className="text-xs text-amber-300">{result.diff.indications.length ? 'Visual differences require review.' : 'No regions exceeded the selected threshold; this does not establish absence of damage.'}</p>
@@ -286,6 +288,7 @@ export function TestWorkspace() {
           </button>
 
           {currentBench?.error && <p role="alert" className="text-xs text-amber-300">{currentBench.error}</p>}
+          {diff && <PixelDifferenceDetails diff={diff} />}
           {diff && currentBench?.result && <PreprocessingDetails diff={diff} referenceUrl={currentBench.result.preparedReferenceUrl} captureUrl={currentBench.result.preparedCaptureUrl} alignedCaptureUrl={currentBench.result.alignedCaptureUrl} showBoxes />}
           {diff && quality && (
             <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-[11px]">

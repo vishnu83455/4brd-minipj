@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Box, Columns2, Flame, Layers, ScanEye } from 'lucide-react';
+import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
 import { runFullVisualComparison } from '../utils/imagePipeline';
 import { BladePointCloud3D } from '../components/BladePointCloud3D';
@@ -31,9 +32,10 @@ export function DifferenceExplorerWorkspace({
 
   const [viewMode, setViewMode] = useState<DiffViewMode>('overlay');
   const [splitPercent, setSplitPercent] = useState<number>(50);
-  const [liveThreshold, setLiveThreshold] = useState<number>(48);
+  const [thresholdSelection, setThresholdSelection] = useState<{ id: number; value: number } | null>(null);
+  const liveThreshold = thresholdSelection && thresholdSelection.id === activeInspection?.id ? thresholdSelection.value : activeInspection?.diffAnalysis.thresholdUsed ?? 48;
   type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
-  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, liveThreshold]) : '';
+  const key = activeInspection ? JSON.stringify([activeInspection.id, activeInspection.referenceImageUrl, activeInspection.capturedImageUrl, activeInspection.diffAnalysis.preprocessing?.profile, activeInspection.diffAnalysis.alignment?.profile, activeInspection.diffAnalysis.pixelDifference?.profile, liveThreshold]) : '';
   const [live, setLive] = useState<{ key: string; result: Comparison | null; error: string | null; pending: boolean } | null>(null);
   const current = live?.key === key ? live : null;
   const computing = !!activeInspection && (!current || current.pending);
@@ -47,10 +49,11 @@ export function DifferenceExplorerWorkspace({
     runFullVisualComparison(
       activeInspection.referenceImageUrl,
       activeInspection.capturedImageUrl,
-      { diffThreshold: liveThreshold, minRegionPixels: 34 },
+      { diffThreshold: liveThreshold, minRegionPixels: activeInspection.diffAnalysis.pixelDifference?.minRegionPixels ?? 34 },
       undefined,
       activeInspection.diffAnalysis.preprocessing?.profile ?? 'legacy-stretch',
-      activeInspection.diffAnalysis.alignment?.profile ?? 'legacy-translation'
+      activeInspection.diffAnalysis.alignment?.profile ?? 'legacy-translation',
+      activeInspection.diffAnalysis.pixelDifference?.profile ?? 'legacy-delta'
     )
       .then((result) => {
         if (!cancelled) setLive({ key, result, error: null, pending: false });
@@ -152,10 +155,11 @@ export function DifferenceExplorerWorkspace({
               max={76}
               step={2}
               value={liveThreshold}
-              onChange={(e) => setLiveThreshold(Number(e.target.value))}
+              onChange={(e) => setThresholdSelection({ id: activeInspection.id, value: Number(e.target.value) })}
               className="w-28 accent-sky-500"
             />
             <span className="w-12 font-mono text-sky-300">{liveThreshold}/255</span>
+            <button type="button" className="text-sky-300 underline" onClick={() => setThresholdSelection(null)}>Recorded threshold</button>
           </div>
         )}
       </div>
@@ -338,6 +342,7 @@ export function DifferenceExplorerWorkspace({
           </div>
 
           {current?.error && <p role="alert" className="text-xs text-amber-300">Live comparison unavailable: {current.error} Showing archived metrics.</p>}
+          <PixelDifferenceDetails diff={displayedDiff} />
           <p className="text-xs text-slate-400">{liveDiff ? 'Live experimental recomputation' : 'Archived comparison metrics'} · {displayedDiff.preprocessing?.profile ?? 'Legacy preprocessing'}</p>
           <div className="divide-y divide-[#1b293f] border border-[#223047] bg-[#0b1220] font-mono text-xs">
             <div className="flex justify-between px-3 py-2">
@@ -345,7 +350,7 @@ export function DifferenceExplorerWorkspace({
               <span className="text-sky-300">{(displayedDiff.ssimScore * 100).toFixed(2)}%</span>
             </div>
             <div className="flex justify-between px-3 py-2">
-              <span className="text-slate-400">Changed Pixel Area</span>
+              <span className="text-slate-400">Changed Compared Area</span>
               <span className="text-slate-200">{displayedDiff.changedPixelPercent}%</span>
             </div>
             <div className="flex justify-between px-3 py-2">
@@ -370,7 +375,7 @@ export function DifferenceExplorerWorkspace({
 
             {displayedDiff.indications.length === 0 ? (
               <div className="border border-[#223047] bg-[#0b1220] p-3 text-xs text-emerald-400">
-                No localized regions exceed delta threshold {liveThreshold}/255.
+                No localized regions exceed the displayed delta threshold {displayedDiff.thresholdUsed}/255 and region-size rule. This does not establish absence of damage.
               </div>
             ) : (
               <div className="max-h-72 space-y-2 overflow-y-auto pr-1">

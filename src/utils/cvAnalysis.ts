@@ -5,6 +5,7 @@ import type {
   ImageQualityLimits,
 } from '../types';
 import type { RegisteredCapture } from './imageRegistration';
+import { calculateDirectPixelDeltas, estimateGlobalIllumination } from './pixelDifference';
 
 export type QualityThresholds = ImageQualityLimits;
 
@@ -347,7 +348,8 @@ export function compareImageBuffers(
   width: number,
   height: number,
   options: DiffOptions = {},
-  registration?: RegisteredCapture
+  registration?: RegisteredCapture,
+  pixelProfile: 'direct-pixel-v1' | 'legacy-delta' = 'legacy-delta'
 ): {
   analysis: DifferenceAnalysisResult;
   heatmapRgba: Uint8ClampedArray;
@@ -355,6 +357,8 @@ export function compareImageBuffers(
   const diffThreshold = options.diffThreshold ?? 44;
   const minRegionPixels = options.minRegionPixels ?? 36;
   const mmPerPixel = options.mmPerPixel ?? 0.14;
+  const direct = !!registration && pixelProfile === 'direct-pixel-v1';
+  if (direct && (!Number.isInteger(diffThreshold) || diffThreshold < 1 || diffThreshold > 255 || !Number.isSafeInteger(minRegionPixels) || minRegionPixels < 1 || minRegionPixels > width * height)) throw new Error('Invalid comparison threshold or minimum region size.');
 
   const refGray = rgbaToGrayscale(refRgba, width, height);
   const workingCap = registration?.rgba ?? capRgba;
@@ -405,7 +409,8 @@ export function compareImageBuffers(
     }
   }
   const meanOffset = overlapCount > 0 ? (sumCap - sumRef) / overlapCount : 0;
-  const clampedOffset = Math.max(-36, Math.min(36, meanOffset));
+  const illumination = direct && usable ? estimateGlobalIllumination(refGray, rawCapGray, usable, width, height) : undefined;
+  const clampedOffset = illumination ? illumination.appliedOffset : Math.max(-36, Math.min(36, meanOffset));
 
   const adjustedCapGray = new Float32Array(total);
   const alignedCapRgba = new Uint8ClampedArray(total * 4);
@@ -428,7 +433,8 @@ export function compareImageBuffers(
   const capEdges = computeSobelMagnitude(adjustedCapGray, width, height);
 
   // Step 2: Compute pixel delta with local 3x3 minimum-match tolerance to suppress 1-2px silhouette jitter
-  const rawDeltaMap = new Float32Array(total);
+  const directResult = direct && rawUsable && usable ? calculateDirectPixelDeltas(refRgba, alignedCapRgba, refGray, rawCapGray, adjustedCapGray, rawUsable, usable, width, height, diffThreshold) : undefined;
+  const rawDeltaMap = directResult?.combined ?? new Float32Array(total);
   let diffSum = 0;
   let maxAbsDiff = 0;
   let edgeDiffSum = 0;
@@ -438,8 +444,12 @@ export function compareImageBuffers(
       const i = y * width + x;
       const idx = i * 4;
       if (rawUsable && !rawUsable[i]) continue;
-      const edgeDiff = Math.abs(refEdges[i] - capEdges[i]);
+      const edgeDiff = directResult?.edges[i] ?? Math.abs(refEdges[i] - capEdges[i]);
       if (!usable || usable[i]) edgeDiffSum += edgeDiff;
+      if (directResult) {
+        if (usable?.[i]) { diffSum += rawDeltaMap[i]; if (rawDeltaMap[i] > maxAbsDiff) maxAbsDiff = rawDeltaMap[i]; }
+        continue;
+      }
 
       let minLumaDiff = Math.abs(refGray[i] - adjustedCapGray[i]);
       if (y > 0 && y < height - 1 && x > 0 && x < width - 1) {
@@ -556,7 +566,7 @@ export function compareImageBuffers(
         pixelCount++;
         const d = deltaMap[curr];
         regionDeltaSum += d;
-        regionEdgeSum += Math.abs(refEdges[curr] - capEdges[curr]);
+        regionEdgeSum += directResult?.edges[curr] ?? Math.abs(refEdges[curr] - capEdges[curr]);
         if (d > peakDelta) peakDelta = d;
         if (cx < minX) minX = cx;
         if (cx > maxX) maxX = cx;
@@ -642,10 +652,11 @@ export function compareImageBuffers(
   const denominator = registration ? usableCount : total;
   const analysis: DifferenceAnalysisResult = {
     ...(registration ? { alignment: registration.summary } : {}),
+    ...(directResult && illumination ? { pixelDifference: { profile: 'direct-pixel-v1' as const, ...directResult.metrics, regionCandidatePixelCount: changedPixels, minRegionPixels, rawSsim: Number(computeBlockSSIM(refGray, rawCapGray, width, height, usable).toFixed(4)), illumination } } : {}),
     ssimScore: Number(ssimScore.toFixed(4)),
     meanAbsDiff: Number((denominator > 0 ? diffSum / denominator : 0).toFixed(2)),
     maxAbsDiff: Number(maxAbsDiff.toFixed(1)),
-    changedPixelPercent: Number((denominator > 0 ? (changedPixels / denominator) * 100 : 0).toFixed(2)),
+    changedPixelPercent: Number((denominator > 0 ? ((directResult?.metrics.changedPixelCount ?? changedPixels) / denominator) * 100 : 0).toFixed(2)),
     edgeDiffScore: Number((denominator > 0 ? edgeDiffSum / (denominator * 255) : 0).toFixed(4)),
     thresholdUsed: diffThreshold,
     indications,

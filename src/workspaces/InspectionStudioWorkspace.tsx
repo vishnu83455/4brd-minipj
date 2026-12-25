@@ -11,6 +11,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 import { CaptureSessionGallery, useCaptureSession } from '../components/CaptureSessionGallery';
+import { PixelDifferenceDetails } from '../components/PixelDifferenceDetails';
 import { PreprocessingDetails } from '../components/PreprocessingDetails';
 import { ImageQualityCard } from '../components/ImageQualityCard';
 import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera } from '../components/LocalCameraControls';
@@ -124,15 +125,16 @@ export function InspectionStudioWorkspace({
   const [captureError, setCaptureError] = useState<string | null>(null);
 
   // Real-time CV analysis state
+  const [differenceThreshold, setDifferenceThreshold] = useState(48);
   type Comparison = Awaited<ReturnType<typeof runFullVisualComparison>>;
   const [analysis, setAnalysis] = useState<{
-    reference: string; capture: string; photoKey: string; revision: number;
+    reference: string; capture: string; photoKey: string; revision: number; threshold: number;
     result: Comparison | null; error: string | null; pending: boolean;
   } | null>(null);
   const [analysisRevision, setAnalysisRevision] = useState(0);
   const [warningAcknowledgement, setWarningAcknowledgement] = useState<{ result: Comparison; signature: string; reason: string } | null>(null);
   const currentAnalysis = analysis && analysis.reference === referenceImageUrl &&
-    analysis.capture === capturedImageSrc && analysis.photoKey === primaryKey && analysis.revision === analysisRevision ? analysis : null;
+    analysis.capture === capturedImageSrc && analysis.photoKey === primaryKey && analysis.revision === analysisRevision && analysis.threshold === differenceThreshold ? analysis : null;
   const result = currentAnalysis?.result ?? null;
   const qualityMetrics = result?.quality ?? null;
   const referenceQuality = result?.referenceQuality ?? null;
@@ -142,7 +144,7 @@ export function InspectionStudioWorkspace({
   const sessionSignature = JSON.stringify(session.photos.map((photo) => [photo.id, photo.revision, photo.angle, photo.quality]));
   const qualityWarned = qualityMetrics?.overallStatus === 'warning' || referenceQuality?.overallStatus === 'warning' || otherPhotos.some((photo) => photo.quality?.overallStatus === 'warning');
   const warningReason = result && warningAcknowledgement?.result === result && warningAcknowledgement.signature === sessionSignature ? warningAcknowledgement.reason : '';
-  const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
+  const qualityAccepted = !!result && result.diff.alignment?.status === 'accepted' && !!result.diff.pixelDifference && allPhotosReady && !qualityFailed && (!qualityWarned || warningReason.trim().length >= 5);
   const diffAnalysis = result && !qualityFailed ? result.diff : null;
   const analyzing = Boolean(referenceImageUrl && capturedImageSrc && (!currentAnalysis || currentAnalysis.pending));
   const analysisError = currentAnalysis?.error ?? null;
@@ -175,14 +177,14 @@ export function InspectionStudioWorkspace({
   useEffect(() => {
     if (!referenceImageUrl || !capturedImageSrc) return;
     let cancelled = false;
-    const key = { reference: referenceImageUrl, capture: capturedImageSrc, photoKey: primaryKey, revision: analysisRevision };
+    const key = { reference: referenceImageUrl, capture: capturedImageSrc, photoKey: primaryKey, revision: analysisRevision, threshold: differenceThreshold };
     setAnalysis({ ...key, result: null, error: null, pending: true });
     setWarningAcknowledgement(null);
-    void runFullVisualComparison(referenceImageUrl, capturedImageSrc, { diffThreshold: 48, minRegionPixels: 32 })
+    void runFullVisualComparison(referenceImageUrl, capturedImageSrc, { diffThreshold: differenceThreshold, minRegionPixels: 32 })
       .then((next) => { if (!cancelled) setAnalysis({ ...key, result: next, error: null, pending: false }); })
       .catch((error) => { if (!cancelled) setAnalysis({ ...key, result: null, error: error instanceof Error ? error.message : 'Optical analysis failed.', pending: false }); });
     return () => { cancelled = true; };
-  }, [referenceImageUrl, capturedImageSrc, primaryKey, analysisRevision]);
+  }, [referenceImageUrl, capturedImageSrc, primaryKey, analysisRevision, differenceThreshold]);
 
   const handleCaptureFromWebcam = () => {
     if (!webcamActive || saving || uploadBusy || savedRecord) return;
@@ -699,6 +701,11 @@ export function InspectionStudioWorkspace({
               </div>
             </div>
 
+            <label className="mb-2 flex flex-wrap items-center gap-2 text-xs text-slate-300">
+              Difference threshold <input type="range" min={14} max={80} step={2} value={differenceThreshold} disabled={saving || !!savedRecord} onChange={event => setDifferenceThreshold(Number(event.target.value))} className="w-32 accent-sky-500" />
+              <span className="font-mono text-sky-300">{differenceThreshold}/255</span>
+              <span className="text-slate-400">Lower values flag more visual changes.</span>
+            </label>
             {capturedSource === 'webcam' && capturedFrameInfo && (
               <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 border border-[#223047] bg-[#0b1220] p-2 font-mono text-[11px] text-slate-300">
                 <span>{capturedFrameInfo.width} × {capturedFrameInfo.height} px</span>
@@ -795,6 +802,7 @@ export function InspectionStudioWorkspace({
               )}
 
               {diffAnalysis?.preprocessing && result && <PreprocessingDetails diff={diffAnalysis} referenceUrl={result.preparedReferenceUrl} captureUrl={result.preparedCaptureUrl} alignedCaptureUrl={result.alignedCaptureUrl} showBoxes={showOverlayBoxes} />}
+              {diffAnalysis && <PixelDifferenceDetails diff={diffAnalysis} />}
               {diffAnalysis && (
                 <div className="border border-[#223047] bg-[#0b1220] p-3">
                   <div className="flex items-center justify-between">
@@ -813,7 +821,7 @@ export function InspectionStudioWorkspace({
                       <span className="text-sky-300">{(diffAnalysis.ssimScore * 100).toFixed(2)}%</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-400">Changed Frame Area</span>
+                      <span className="text-slate-400">Changed Compared Area</span>
                       <span className="text-slate-200">{diffAnalysis.changedPixelPercent}%</span>
                     </div>
                     <div className="flex justify-between">

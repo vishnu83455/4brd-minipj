@@ -150,7 +150,33 @@ export interface ImageRegistrationSummary {
   reasons: string[];
 }
 
+export interface PixelDifferenceSummary {
+  profile: 'direct-pixel-v1';
+  comparedPixelCount: number;
+  comparedFramePercent: number;
+  changedPixelCount: number;
+  regionCandidatePixelCount: number;
+  minRegionPixels: number;
+  rawLuminanceMae: number;
+  correctedLuminanceMae: number;
+  correctedLuminanceRmse: number;
+  correctedLuminanceP95: number;
+  meanSignedLuminanceDelta: number;
+  meanChromaDelta: number;
+  meanEdgeDelta: number;
+  rawSsim: number;
+  illumination: {
+    status: 'not_needed' | 'applied' | 'unreliable' | 'out_of_range';
+    estimatedOffset: number;
+    appliedOffset: number;
+    eligibleTileCount: number;
+    agreementPercent: number;
+    sampleCount: number;
+  };
+}
+
 export interface DifferenceAnalysisResult {
+  pixelDifference?: PixelDifferenceSummary;
   alignment?: ImageRegistrationSummary;
   preprocessing?: ImagePreprocessingSummary;
   ssimScore: number;
