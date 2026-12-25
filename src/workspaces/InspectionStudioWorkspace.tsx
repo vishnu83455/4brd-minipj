@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
-  FolderOpen,
   Layers,
   Save,
   ShieldAlert,
@@ -12,6 +11,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera, type CameraFrame } from '../components/LocalCameraControls';
+import { LocalImageUpload, type UploadedImageInfo, type ValidatedLocalImage } from '../components/LocalImageUpload';
 import { OFFLINE_CALIBRATION_SAMPLES, REFERENCE_IMAGE_LIBRARY } from '../constants/assets';
 import { apiRequest } from '../utils/api';
 import { runFullVisualComparison } from '../utils/imagePipeline';
@@ -96,6 +96,8 @@ export function InspectionStudioWorkspace({
   // Capture / Acquisition State
   const [captureMode, setCaptureMode] = useState<'sample' | 'upload' | 'webcam'>('sample');
   const [capturedImageSrc, setCapturedImageSrc] = useState<string>(OFFLINE_CALIBRATION_SAMPLES[0].imageUrl);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [uploadedFileInfo, setUploadedFileInfo] = useState<UploadedImageInfo | null>(null);
   const [capturedSource, setCapturedSource] = useState<'sample' | 'upload' | 'webcam'>('sample');
   const [capturedIsDataUrl, setCapturedIsDataUrl] = useState<boolean>(false);
   const [defectProfile, setDefectProfile] = useState<DefectProfileType>('leading_edge_nick');
@@ -173,6 +175,7 @@ export function InspectionStudioWorkspace({
       setCapturedImageSrc(dataUrl);
       setCapturedFrameInfo(frameInfo);
       setCapturedSource('webcam');
+      setUploadedFileInfo(null);
       setCapturedIsDataUrl(true);
       setDefectProfile('nominal');
       setSavedRecord(null);
@@ -183,25 +186,15 @@ export function InspectionStudioWorkspace({
     }
   };
 
-  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setSaveError('Unsupported image format. Select a JPEG, PNG, or WEBP inspection image.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCapturedImageSrc(reader.result);
-        setCapturedSource('upload');
-        setCapturedFrameInfo(null);
-        setCapturedIsDataUrl(true);
-        setSavedRecord(null);
-        setSaveError(null);
-      }
-    };
-    reader.readAsDataURL(file);
+  const handleValidatedUpload = ({ dataUrl, ...fileInfo }: ValidatedLocalImage) => {
+    setCapturedImageSrc(dataUrl);
+    setCapturedSource('upload');
+    setUploadedFileInfo(fileInfo);
+    setCapturedFrameInfo(null);
+    setCapturedIsDataUrl(true);
+    setDefectProfile('nominal');
+    setSavedRecord(null);
+    setSaveError(null);
   };
 
   const handleComponentChange = (newCompId: number) => {
@@ -217,6 +210,10 @@ export function InspectionStudioWorkspace({
 
   const handleSaveEvidence = async () => {
     setSaveError(null);
+    if (uploadBusy) {
+      setSaveError('Wait for image validation to finish before saving.');
+      return;
+    }
     if (!authToken || !authUser) {
       onRequestSignIn();
       return;
@@ -593,21 +590,15 @@ export function InspectionStudioWorkspace({
             )}
 
             {captureMode === 'upload' && (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-slate-300">
-                  Import a local JPEG, PNG, or WEBP blade photograph from workstation storage.
-                </div>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 border border-sky-500 bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500">
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  Upload Image File
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={handleFileUpload}
-                    className="sr-only"
-                  />
-                </label>
-              </div>
+              <LocalImageUpload
+                key={selectedComponent?.id ?? 'none'}
+                label="Import local inspection photograph"
+                currentFile={capturedSource === 'upload' ? uploadedFileInfo : null}
+                hasExistingImage={capturedSource === 'upload'}
+                disabled={saving}
+                onImage={handleValidatedUpload}
+                onBusyChange={setUploadBusy}
+              />
             )}
 
             {captureMode === 'sample' && (
@@ -625,6 +616,7 @@ export function InspectionStudioWorkspace({
                         onClick={() => {
                           setCapturedImageSrc(sample.imageUrl);
                           setCapturedSource('sample');
+                          setUploadedFileInfo(null);
                           setCapturedFrameInfo(null);
                           setCapturedIsDataUrl(false);
                           setDefectProfile(sample.defectProfile);
@@ -894,7 +886,7 @@ export function InspectionStudioWorkspace({
             <button
               type="button"
               onClick={handleSaveEvidence}
-              disabled={saving || analyzing || capturedSource !== captureMode}
+              disabled={saving || analyzing || uploadBusy || capturedSource !== captureMode}
               className="flex w-full items-center justify-center gap-2 border border-sky-500 bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
