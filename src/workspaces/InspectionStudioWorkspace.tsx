@@ -11,7 +11,7 @@ import {
   Video,
   VideoOff,
 } from 'lucide-react';
-import { LocalCameraDeviceSelector, useLocalCamera } from '../components/LocalCameraControls';
+import { LocalCameraDeviceSelector, LocalCameraPreview, useLocalCamera, type CameraFrame } from '../components/LocalCameraControls';
 import { OFFLINE_CALIBRATION_SAMPLES, REFERENCE_IMAGE_LIBRARY } from '../constants/assets';
 import { apiRequest } from '../utils/api';
 import { runFullVisualComparison } from '../utils/imagePipeline';
@@ -115,6 +115,7 @@ export function InspectionStudioWorkspace({
   const webcamActive = camera.status === 'active';
   const webcamStarting = camera.status === 'starting';
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const [capturedFrameInfo, setCapturedFrameInfo] = useState<Omit<CameraFrame, 'dataUrl'> | null>(null);
 
   // Real-time CV analysis state
   const [analyzing, setAnalyzing] = useState(false);
@@ -166,25 +167,17 @@ export function InspectionStudioWorkspace({
   }, [executeAnalysis]);
 
   const handleCaptureFromWebcam = () => {
-    const video = camera.videoRef.current;
-    if (!video || !webcamActive || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
-      setCaptureError('Camera frame is not ready. Wait for the preview and retry.');
-      return;
-    }
+    if (!webcamActive || saving) return;
     try {
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Unable to initialize image capture.');
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      const { dataUrl, ...frameInfo } = camera.captureFrame();
       setCapturedImageSrc(dataUrl);
+      setCapturedFrameInfo(frameInfo);
       setCapturedSource('webcam');
       setCapturedIsDataUrl(true);
       setDefectProfile('nominal');
       setSavedRecord(null);
       setCaptureError(null);
+      setSaveError(null);
     } catch (err) {
       setCaptureError(err instanceof Error ? err.message : 'Unable to capture the camera frame.');
     }
@@ -202,6 +195,7 @@ export function InspectionStudioWorkspace({
       if (typeof reader.result === 'string') {
         setCapturedImageSrc(reader.result);
         setCapturedSource('upload');
+        setCapturedFrameInfo(null);
         setCapturedIsDataUrl(true);
         setSavedRecord(null);
         setSaveError(null);
@@ -574,7 +568,7 @@ export function InspectionStudioWorkspace({
                         <button
                           type="button"
                           onClick={handleCaptureFromWebcam}
-                          disabled={!webcamActive}
+                          disabled={!webcamActive || !camera.frameReady || saving}
                           className="flex items-center gap-1.5 border border-emerald-500 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                         >
                           <Camera className="h-3.5 w-3.5" />
@@ -594,20 +588,7 @@ export function InspectionStudioWorkspace({
                 </div>
                 <LocalCameraDeviceSelector camera={camera} disabled={saving} />
                 {captureError && <p role="alert" className="text-xs text-amber-300">{captureError}</p>}
-                <div className="relative aspect-[16/9] max-h-52 w-full overflow-hidden border border-[#223047] bg-[#060a12]">
-                  <video
-                    ref={camera.videoRef}
-                    playsInline
-                    muted
-                    className={`h-full w-full object-contain ${webcamActive ? 'block' : 'hidden'}`}
-                  />
-                  {!webcamActive && (
-                    <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-slate-400">
-                      <Camera className="mb-2 h-6 w-6 text-slate-500" />
-                      {webcamStarting ? <span>Starting camera — allow access if prompted.</span> : <span>Choose a camera and start the preview. Stop the feed before switching inputs.</span>}
-                    </div>
-                  )}
-                </div>
+                <LocalCameraPreview camera={camera} />
               </div>
             )}
 
@@ -644,6 +625,7 @@ export function InspectionStudioWorkspace({
                         onClick={() => {
                           setCapturedImageSrc(sample.imageUrl);
                           setCapturedSource('sample');
+                          setCapturedFrameInfo(null);
                           setCapturedIsDataUrl(false);
                           setDefectProfile(sample.defectProfile);
                           setSerialNumber(sample.suggestedSerial);
@@ -698,6 +680,14 @@ export function InspectionStudioWorkspace({
               </div>
             </div>
 
+            {capturedSource === 'webcam' && capturedFrameInfo && (
+              <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1 border border-[#223047] bg-[#0b1220] p-2 font-mono text-[11px] text-slate-300">
+                <span>{capturedFrameInfo.width} × {capturedFrameInfo.height} px</span>
+                <span>{(capturedFrameInfo.encodedBytes / 1024).toFixed(1)} KiB JPEG</span>
+                <span>{capturedFrameInfo.deviceLabel}</span>
+                <span>Captured {new Date(capturedFrameInfo.capturedAt).toLocaleString()}</span>
+              </div>
+            )}
             {capturedSource !== captureMode && <p className="mb-2 text-xs text-amber-300">Preview contains an earlier image from another capture mode. Acquire a new image before saving.</p>}
             <div className={`grid flex-1 gap-3 ${showRefSplit ? 'grid-cols-2' : 'grid-cols-1'}`}>
               {showRefSplit && (
