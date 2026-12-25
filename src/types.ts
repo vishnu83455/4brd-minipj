@@ -41,6 +41,7 @@ export interface EngineRecord {
   status: string;
   bayLocation: string;
   totalHours: number;
+  hoursRecordedAt?: string | null;
   totalCycles: number;
   notes: string;
   createdAt: string;
@@ -228,6 +229,36 @@ export interface EngineProgress extends BladeProgress {
   retiredComponents: number;
 }
 
+export type MaintenanceDeadlineStatus = 'overdue' | 'due' | 'upcoming' | 'scheduled';
+
+export interface MaintenanceDeadline {
+  id: number;
+  workOrder: string;
+  kind: 'inspection' | 'repair' | 'replacement' | 'service';
+  description: string;
+  engineId: number;
+  engineSerial: string;
+  componentId: number;
+  componentCode: string;
+  componentName: string;
+  componentLifecycle: 'active' | 'retired';
+  dueDate: string;
+  daysRemaining: number;
+  dueEngineHours: number | null;
+  recordedEngineHours: number;
+  hoursRecordedAt: string | null;
+  hoursRemaining: number | null;
+  deadlineStatus: MaintenanceDeadlineStatus;
+}
+
+export interface MaintenanceDashboard {
+  asOfDate: string;
+  upcomingDays: number;
+  upcomingHours: number;
+  counts: Record<MaintenanceDeadlineStatus, number>;
+  orders: MaintenanceDeadline[];
+}
+
 export interface DashboardPayload {
   counts: {
     registeredEngines: number;
@@ -238,6 +269,7 @@ export interface DashboardPayload {
   };
   systemStatus: WorkstationHealth;
   engineProgress: EngineProgress[];
+  maintenance: MaintenanceDashboard;
   componentStatus: Array<BladeProgress & {
     componentId: number;
     lifecycleStatus: 'active' | 'retired';
