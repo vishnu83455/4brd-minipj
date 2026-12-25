@@ -487,6 +487,7 @@ export function AdministrationWorkspace({
       </div>
 
       {authToken && (authUser?.role==='admin'||authUser?.role==='inspector') && <AuditIntegrityPanel key={authToken} token={authToken}/>}
+      {authToken && isAdmin && <StorageIntegrityPanel key={authToken} token={authToken}/>}
       {/* Local User & Role Management + Audit Trail */}
       {isAdmin && (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -875,5 +876,45 @@ function AuditIntegrityPanel({token}:{token:string}){
       <p>Verified records: {result.checked}</p><p>Unverified legacy records: {result.legacy}</p>
       {result.failedId!==null&&<p>First inconsistent audit ID: {result.failedId}</p>}
     </div>}
+  </section>;
+}
+
+type StorageCheck = {
+  checkedAt:string;databaseOk:boolean;foreignKeyViolations:number;
+  audit:{valid:boolean;checked:number;legacy:number;failedId:number|null};
+  verifiedArchives:number;unverifiedLegacyReferences:number;uploadCount:number;unreferencedUploads:number;
+  issues:{record:string;issue:string}[];issueCount:number;
+};
+function StorageIntegrityPanel({token}:{token:string}){
+  const [result,setResult]=useState<StorageCheck|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  async function inspect(){
+    setBusy(true);setError('');setResult(null);
+    try{setResult(await apiRequest<StorageCheck>('/api/admin/storage-integrity',{token}));}
+    catch(e){setError(e instanceof Error?e.message:'Storage check failed.');}
+    finally{setBusy(false);}
+  }
+  return <section className="border border-[#223047] bg-[#0b1220] p-4 space-y-3">
+    <h2 className="font-semibold">Storage integrity &amp; recovery</h2>
+    <p className="text-xs text-slate-400">On-demand check of SQLite, audit chain, archived image hashes and upload inventory. No files are deleted or modified; legacy references have no recorded digest. Results are a point-in-time check, not a certification.</p>
+    <button type="button" disabled={busy} onClick={inspect} className="border border-sky-500 px-3 py-2 text-sm disabled:opacity-50">{busy?'Checking storage...':'Check Storage Integrity'}</button>
+    {error&&<p role="alert" className="text-red-400">{error}</p>}
+    {result&&<div role="status" className="space-y-2 text-xs">
+      <p className={result.databaseOk&&!result.foreignKeyViolations&&result.audit.valid&&!result.issueCount?'text-emerald-400':'text-amber-400'}>{result.databaseOk&&!result.foreignKeyViolations&&result.audit.valid&&!result.issueCount?'No inconsistencies detected by this check':'Storage inconsistency detected; investigate before relying on evidence'}</p>
+      <p>Checked: {result.checkedAt} · SQLite: {result.databaseOk?'consistent':'error'} · Foreign key violations: {result.foreignKeyViolations}</p>
+      <p>Audit chain: {result.audit.valid?'consistent':'mismatch'} · Verified: {result.audit.checked} · Legacy: {result.audit.legacy}</p>
+      <p>Verified archived references: {result.verifiedArchives} · Unverified legacy/catalog references: {result.unverifiedLegacyReferences}</p>
+      <p>Uploads: {result.uploadCount} · Unreferenced: {result.unreferencedUploads} (not safe to delete automatically)</p>
+      <p>Evidence issues: {result.issueCount}{result.issueCount>result.issues.length?' (first 200 shown)':''}</p>
+      {result.issues.length>0&&<div className="max-h-48 overflow-auto space-y-1">{result.issues.map((v,i)=><p key={i} className="text-amber-300">{v.record}: {v.issue}</p>)}</div>}
+    </div>}
+    <div className="border-t border-[#223047] pt-3 text-xs text-slate-400 space-y-1">
+      <p className="text-slate-200">Offline backup and recovery</p>
+      <p>Stop the workstation before backup. Run these commands from its installation directory:</p>
+      <code className="block break-all">npm run data:maintenance -- backup ../aeroqa-backup</code>
+      <code className="block break-all">npm run data:maintenance -- verify-backup ../aeroqa-backup</code>
+      <p>Restore to a new data directory using the recovery guide in README.md. Never overwrite active inspection records.</p>
+    </div>
   </section>;
 }

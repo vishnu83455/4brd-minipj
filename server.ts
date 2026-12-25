@@ -14,7 +14,8 @@ import { isConsistentRegionDetection } from './src/utils/regionDetection';
 import { isConsistentPixelDifference } from './src/utils/pixelDifference';
 import { isAcceptedRegistration } from './src/utils/imageRegistration';
 import { isConsistentQualityAssessment } from './src/utils/cvAnalysis';
-import { db, DB_PATH, UPLOADS_DIR, initializeDatabase } from './src/server/db';
+import { inspectStorage } from './src/server/storageIntegrity';
+import { db, DB_PATH, UPLOADS_DIR, initializeDatabase, releaseDataLock } from './src/server/db';
 import {
   createSession,
   deleteSession,
@@ -1820,6 +1821,19 @@ app.patch('/api/users/:id', requireAuth(['admin']), (req: AuthedRequest, res) =>
   res.json({ ok: true });
 });
 
+let storageScanRunning = false;
+app.get('/api/admin/storage-integrity', requireAuth(['admin']), async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (storageScanRunning) { res.status(409).json({error:'Storage check already running.'}); return; }
+  storageScanRunning = true;
+  try {
+    const assetDir = path.resolve(process.cwd(), process.env.NODE_ENV === 'production' ? 'dist/src/assets/images' : 'src/assets/images');
+    res.json(await inspectStorage(db, UPLOADS_DIR, assetDir));
+  } catch {
+    res.status(500).json({error:'Storage inspection could not finish. Stop the workstation and use the maintenance check command.'});
+  } finally { storageScanRunning = false; }
+});
+
 app.get('/api/audit-logs/integrity', requireAuth(['admin','inspector']), (_req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.json(verifyAuditIntegrity());
@@ -1859,9 +1873,22 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '127.0.0.1', () => {
+  const server = app.listen(PORT, '127.0.0.1', () => {
     console.log(`Aero-Engine QA Workstation listening on http://localhost:${PORT}`);
   });
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    server.close(() => {
+      try { db.close(); } finally { releaseDataLock(); process.exit(0); }
+    });
+    server.closeAllConnections?.();
+    // If a request or Vite connection is still hanging, process teardown closes the DB.
+    setTimeout(() => process.exit(1), 10000).unref();
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
 }
 
-startServer();
+startServer().catch(error => { console.error(error); process.exit(1); });

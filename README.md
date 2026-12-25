@@ -1,91 +1,130 @@
 # Aero-Engine Quality Assurance and Maintenance Assistance System
 
-An offline-first academic prototype for organizing aero-engine component inspection evidence and supporting maintenance review.
+An offline-first academic demonstration workstation focused on blade visual inspection using a laptop camera or uploaded images, reference comparison, evidence capture, review and local reporting.
 
-> **Safety note:** This prototype does not certify airworthiness or replace approved maintenance procedures or qualified inspectors. Automated image comparisons are advisory and require human review.
+> **Safety:** This prototype is not an airworthiness certification system. Visual classifications and geometric simulations are unvalidated advisory results, not calibrated defect measurements or substitutes for approved procedures and qualified inspectors.
 
-## Overview
+## Current source architecture
 
-The project aims to provide a local workstation for technicians and certified inspectors to manage component inspection workflows. The initial demonstration focuses on aero-engine blade visual inspection using a webcam or uploaded images compared with a serviceable reference image.
+- React / TypeScript / Vite frontend; Three.js visualization.
+- Local Node.js / Express backend with SQLite (`better-sqlite3`).
+- Local browser-based image quality, alignment, comparison, region detection and heuristic classification.
+- Archived multi-photo evidence, comparison heatmaps, inspector disposition and local PDF generation.
 
-The wider design includes import workflows for 3D inspection data and Eddy Current Testing (ECT) measurements. Imported or simulated data must be clearly labelled; they must not be presented as measurements from physical inspection equipment.
+The source includes these development modules, but the integrated implementation has not yet passed acceptance testing. The intended physical demonstration is blade/cardboard intact-versus-damaged comparison; other component sections and simulated data are not validated inspection capabilities.
 
-## Intended Features
+## Local setup
 
-- **Engine Explorer:** 2D engine schematic and interactive 3D component exploration.
-- **Inspection Studio:** Select a component, capture an image, or upload inspection evidence.
-- **Image Quality Checks:** Basic blur, brightness, and image-size checks with recapture guidance.
-- **Visual Difference Explorer:** Compare an inspection image with a reference and display a difference map.
-- **Inspection Coverage:** Track regions as `CLEAN`, `INDICATION`, `UNINSPECTED`, or `UNCAPTURED`.
-- **Evidence Explorer:** Store inspection images, metadata, comments, and component history.
-- **3D Data Import:** Local STL, PLY, or PCD sample-data workflows.
-- **ECT Data Import:** Local CSV/JSON measurement import.
-- **Inspector Review:** Record reviewer comments and dispositions.
-- **Reports:** Generate reports from locally stored inspection evidence.
-- **Audit Trail:** Maintain records of inspections, reviews, and changes.
+Use Node.js **22.12 or later** (Node 22.19 is suitable for the declared Node/Vite engine ranges; native dependency installation and runtime compatibility still need validation). Use the same OS, CPU architecture and Node native-module ABI for preparing and running a portable package.
 
-These are intended capabilities, not a claim that every feature is already implemented. Only tested functionality should be described as complete.
+On a development machine with package-registry access:
 
-## Planned Technology Stack
+```sh
+npm ci
+npm run dev
+```
 
-| Layer | Technology |
-| --- | --- |
-| Frontend | Next.js, TypeScript, Tailwind CSS |
-| 3D visualization | Three.js / React Three Fiber |
-| Backend | Python, FastAPI |
-| Image processing | OpenCV, NumPy |
-| 3D data processing | Open3D |
-| Database | SQLite |
-| Reports | Local PDF generation |
+Open `http://localhost:3000`. The server binds to loopback only. Claim the first administrator account in the UI. Do not commit local credentials or expose the workstation to external networks. If configuration is needed, copy `.env.example` to `.env`.
 
-## Offline-First Design
-
-The target deployment runs locally. Inspection records use SQLite, while images, models, imported measurements, and reports are stored in local directories. Normal application operation should not depend on cloud APIs or remote services. Required packages, models, and assets must be installed or copied to the workstation before air-gapped use.
-
-## Proposed Data Layout
+## Data layout
 
 ```text
 project/
-├── frontend/
-├── backend/
-├── database/
-│   └── aeroqa.db
-└── data/
-    ├── uploads/
-    ├── references/
-    ├── models/
-    ├── ect/
-    └── reports/
+  src/                   application and bundled reference assets
+  scripts/               offline deployment and maintenance commands
+  data/                  default active data directory (not committed)
+    aero_qa.db            SQLite database; WAL/SHM may exist while running
+    uploads/             archived and other local evidence images
+    .workstation.lock     exclusive workstation/maintenance reservation
+  dist/                   production frontend, created by the build
 ```
 
-The actual repository structure may differ.
+Set `WORKSTATION_DATA_DIR` to use an alternate data root. When it is set, leave `SQLITE_DB_PATH` unset to use the database inside that root, or explicitly set the SQLite override to the matching database. Do not share the same DB or upload directory between independent workstation instances. PDF exports are downloaded by the browser; the database stores the export registry, not the PDF files. Retain downloaded PDFs separately if required.
 
-## Getting Started
+## Module 11: Backup, recovery and evidence integrity
 
-Setup and run commands will be documented once the current frontend and backend entry points and dependency files are confirmed. The intended local services are a FastAPI backend, a Next.js frontend, and a SQLite database with local evidence storage.
+### 1. Check storage
 
-## Safety and Interpretation
+Administrators may use **Administration → Storage integrity & recovery → Check Storage Integrity** for a read-only, point-in-time check of SQLite, foreign-key consistency, the audit chain, archived evidence SHA-256/byte sizes, and the upload inventory. New writes or external filesystem changes can occur during an online scan. A clean result is not proof of completeness or physical inspection validity. Legacy image references have no digest; unreferenced uploads are not automatically deleted.
 
-- An image difference is a visible variation, not a confirmed defect or airworthiness finding.
-- Poor-quality or incomplete images should be recaptured or marked insufficient.
-- Uninspected or uncaptured regions must never be labelled clean.
-- Imported or simulated ECT and 3D data must be identified as such.
-- Final inspection decisions and sign-off remain with authorized personnel following applicable approved procedures.
+For a stable offline check, stop the workstation using Ctrl+C, wait for shutdown, then run:
 
-## Development Roadmap
+```sh
+npm run data:maintenance -- check
+```
 
-1. Inspect the existing repository and document its structure.
-2. Establish the application shell and local database.
-3. Implement engine and component exploration.
-4. Implement blade image capture, upload, and reference comparison.
-5. Add evidence storage, coverage tracking, and component history.
-6. Add clearly labelled 3D and ECT import demonstrations.
-7. Add inspector review, audit records, and PDF reporting.
-8. Test the workflow with network access disabled.
+Exit code 0 indicates no inconsistencies found, 2 indicates detected integrity/evidence issues, and 1 indicates a command failure. The check does not repair or delete evidence.
 
-## Project Status
+### 2. Create a backup
 
-This README describes the intended scope and architecture. Check the source code and tested workflows to determine the current implementation status.
+Stop the workstation before backup. Use a **new** directory outside the active data tree, on a storage device with sufficient free space. Choose a unique date-labelled name.
+
+```sh
+npm run data:maintenance -- backup ../aeroqa-backup-2026-12-25
+npm run data:maintenance -- verify-backup ../aeroqa-backup-2026-12-25
+```
+
+The backup uses SQLite's backup API to include committed WAL content and copies all regular accepted upload files, including files that do not have current inspection references. It removes login sessions from the backup copy (not the active DB). Its manifest enumerates files, sizes and SHA-256 digests. It is staged before publication; unexpected entries stop backup instead of being silently dropped. Existing archive issues are reported, and a database or audit-chain integrity failure stops normal backup. Preserve original files and consult a qualified administrator if this happens.
+
+The backup directory includes the database and uploads, **not** credentials in environment files, application dependencies, bundled source images, or PDFs downloaded to other locations. Keep a matching version of the offline application package and any required downloaded PDFs separately.
+
+Backups contain sensitive inspection records, user password hashes and images. They are not encrypted or digitally signed by the application. Store them on access-controlled/encrypted media, keep an independent copy, and protect the manifest from privileged alteration. Hashes detect accidental changes but cannot prove authenticity against someone who can rewrite all files and manifests.
+
+### 3. Restore without overwriting live data
+
+First verify the backup. Restoration requires a new, nonexistent directory distinct from the active data directory and backup. It does not replace either. With the workstation stopped:
+
+```sh
+npm run data:maintenance -- restore ../aeroqa-backup-2026-12-25 ../aeroqa-restored
+```
+
+The CLI verifies the manifest, copies into a temporary directory, checks copied bytes and SQLite/audit/evidence integrity, invalidates sessions, then publishes the restored directory only if checks pass. A backup containing missing or altered evidence will not be activated by the restore command. Preserve the original backup and use matching bundled assets; investigate any inconsistent records before a supervised salvage operation.
+
+After successful restore, update the installation's private `.env`:
+
+```dotenv
+WORKSTATION_DATA_DIR="../aeroqa-restored"
+# Remove any old SQLITE_DB_PATH override, or set it to the restored aero_qa.db.
+```
+
+Reopen the workstation and sign in with an account in the restored database. Keep the old data directory unchanged until the restored workflow has been independently validated. Never manually delete WAL/SHM files or copy a running database file by itself.
+
+If an abnormal termination leaves a lock, verify that **all** workstation and maintenance processes have stopped, and that the lock belongs to this machine. Only then use:
+
+```sh
+npm run data:maintenance -- unlock --confirm-stopped
+```
+
+The command refuses to remove a lock whose recorded PID is still running. A malformed lock or PID reuse requires manual investigation. Never use network-shared data directories or bypass the lock while the system is active.
+
+## Portable offline deployment
+
+Prepare the application on an internet-connected machine with the same target OS, CPU architecture, Node native-module ABI and compatible system libraries. Install dependencies first; `npm ci` may require a native compiler/toolchain for SQLite. The packaging command performs the production build when explicitly run:
+
+```sh
+npm ci
+npm run package:offline -- ../aeroqa-offline
+```
+
+Copy the resulting **whole** portable folder to the target laptop. It contains the built frontend, server source, bundled assets, dependency tree and deployment tooling, but no active data, `.env`, repository history or personal backups. The Node.js runtime itself is **not** included. Install a matching Node runtime on the target ahead of time, using an approved offline installer if required.
+
+From the portable folder, create your private `.env` if needed and start:
+
+```sh
+npm run start:offline
+```
+
+Open `http://localhost:3000` in a local browser. No registry access or online build is required by this startup command. It checks package platform, architecture, native-module ABI and the presence of the built frontend. A copied native dependency may still need compatible OS libraries. Restore data separately as described above; initialize a new local data folder on first run if no restore is required.
+
+The app is intended for local offline operation. Cross-platform packaging, startup without network, data recovery, camera access, and report export will be validated in the final testing phase; do not treat the source implementation as a verified installation.
+
+## Development and safety
+
+- No UI status, difference mask, classification or simulated geometry proves component serviceability.
+- Preserve unresolved or contradictory evidence; make no automated approval.
+- Inspector disposition is recorded electronic metadata, not a cryptographic signature.
+- The database, backups and archived evidence are local; no external inspection APIs are intended.
+- Development precedes the final integrated validation phase. Run a fresh build and verify offline behavior, seeded and real sample workflows, permissions, backup and restore, and PDF rendering before demonstration.
 
 ## License
 

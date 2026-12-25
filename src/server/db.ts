@@ -3,13 +3,11 @@ import fs from 'fs';
 import path from 'path';
 import { LOCAL_BLADE_ASSETS } from '../constants/assets';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-export const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
-const configuredDbPath = process.env.SQLITE_DB_PATH
-  ? path.resolve(process.cwd(), process.env.SQLITE_DB_PATH)
-  : path.resolve(DATA_DIR, 'aero_qa.db');
-
-export const DB_PATH = configuredDbPath;
+import { DATA_DIR, DB_PATH, UPLOADS_DIR } from './dataPaths';
+import { acquireDataLock } from './dataLock';
+export { DB_PATH, UPLOADS_DIR };
+const releaseDataLock = acquireDataLock(DATA_DIR, 'workstation');
+export { releaseDataLock };
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
